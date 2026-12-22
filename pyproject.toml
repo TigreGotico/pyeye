@@ -33,6 +33,9 @@ test = [
 [project.scripts]
 pyeye = "pyeye.cli:main"
 
+[tool.setuptools]
+license-files = ["LICENSE", "LICENSE-EYE", "LICENSE-EYELING"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["pyeye*"]

@@ -16,9 +16,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterable
 
 from rdflib import Graph, URIRef, Literal as RDFLiteral, BNode
 from rdflib.namespace import RDF
+from rdflib.plugins.parsers.notation3 import BadSyntax
 
 from pyeye.term import (
     NamedNode,
@@ -43,6 +45,8 @@ from pyeye.term import (
 # ---------------------------------------------------------------------------
 
 RDF_TYPE = NamedNode(str(RDF.type))
+RDF_FIRST = NamedNode(str(RDF.first))
+RDF_REST = NamedNode(str(RDF.rest))
 
 @dataclass
 class Rule:
@@ -92,9 +96,11 @@ class PrefixManager:
             prefix, local = qname.split(":", 1)
         else:
             prefix, local = "", qname
-        ns = self._prefixes.get(prefix, "")
-        if not ns and self._base:
+        ns = self._prefixes.get(prefix)
+        if ns is None and prefix == "" and self._base:
             ns = self._base
+        if ns is None:
+            raise ParseError(f"Undeclared prefix '{prefix}:' in {qname}")
         # Percent-escapes (e.g. %20) and other PN_LOCAL escapes stay verbatim:
         # they are part of the resulting IRI, matching EYE's behaviour.
         return NamedNode(ns + local)
@@ -108,6 +114,7 @@ class PrefixManager:
 class Tok:
     t: str  # type
     v: str  # value
+    line: int = field(default=0, compare=False)
 
 
 # Turtle prefixed-name (PNAME) regex.  A prefixed name is an optional prefix,
@@ -123,14 +130,19 @@ _PN_LOCAL = rf"(?:{_PN_LOCAL_START}(?:{_PN_LOCAL_MID}*{_PN_LOCAL_END})?)?"
 _PNAME_RE = rf"{_PN_PREFIX}:{_PN_LOCAL}"
 
 
-def tokenize(text: str) -> list[Tok]:
+def tokenize(text: str, source: str = "") -> list[Tok]:
     """Lex N3 text into tokens.  Skips comments and whitespace.
 
-    M2 fix: IRI validation — rejects forbidden characters in IRIREFs.
+    Raises ParseError for text that is not a token, for an unterminated string
+    and for a forbidden character in an IRI.
     """
     specs: list[tuple[str, str]] = [
-        ("LONGSTR", r"'''[\s\S]*?'''|\"\"\"[\s\S]*?\"\"\""),
-        ("STR",     r'"(?:[^"\\]|\\.)*"'),
+        ("LONGSTR", r"'''(?:[^'\\]|\\[\s\S]|'(?!''))*'''"
+                    r'|"""(?:[^"\\]|\\[\s\S]|"(?!""))*"""'),
+        # The lookahead keeps an unterminated long string from matching as an
+        # empty short string.
+        ("STR",     r'"(?!"")(?:[^"\\\r\n]|\\.)*"'
+                    r"|'(?!'')(?:[^'\\\r\n]|\\.)*'"),
         ("TTOPEN",  r"<<"),         # Phase 2: triple term open — before IRI!
         ("TTCLOSE", r">>"),         # Phase 2: triple term close — before IRI!
         ("IMPQ",    r"=\^"),        # EYE query operator =^ (filter rule, answer-only)
@@ -139,8 +151,8 @@ def tokenize(text: str) -> list[Tok]:
         ("PREDINV", r"<-"),         # must be before IRI so <-<IRI> is not swallowed as <...>
         ("IRI",     r"<[^>]*>"),
         ("PFX",     r"@prefix\b"),
-        ("SPARQL_PFX", r"\bPREFIX\b"),  # L1 fix: SPARQL-style prefix
-        ("BASE",    r"@base\b"),
+        ("SPARQL_PFX", r"\b(?i:PREFIX)\b(?=\s+[^\s<>]*:)"),  # SPARQL style
+        ("BASE",    r"@base\b|\b(?i:BASE)\b(?=\s*<)"),
         ("FSOME",   r"@forSome\b"),
         ("FALL",    r"@forAll\b"),
         ("HATHAT",  r"\^\^"),
@@ -190,16 +202,23 @@ def tokenize(text: str) -> list[Tok]:
     pat = re.compile(combined)
 
     out: list[Tok] = []
-    for m in pat.finditer(text):
+    line = 1
+    pos = 1 if text.startswith("\ufeff") else 0
+    while pos < len(text):
+        m = pat.match(text, pos)
+        if m is None:
+            what = ("Unterminated string" if text[pos] in "\"'"
+                    else f"Unexpected character {text[pos]!r}")
+            raise ParseError(f"{what} at {source}:{line}")
         kind = m.lastgroup
         val = m.group()
-        if kind in ("WS", "HASH", None):
-            continue
-        # M2 fix: Validate IRI characters
         if kind == "IRI":
-            _validate_iri(val)
-        out.append(Tok(kind, val))
-    out.append(Tok("EOF", ""))
+            _validate_iri(val, f"{source}:{line}")
+        if kind not in ("WS", "HASH"):
+            out.append(Tok(kind, val, line))
+        line += val.count("\n")
+        pos = m.end()
+    out.append(Tok("EOF", "", line))
     return out
 
 
@@ -210,7 +229,7 @@ _IRI_FORBIDDEN = set('{}|^\\`"')
 _GRAPH_TERM_START = frozenset(("PNAME", "IRI", "BLANK", "COLON"))
 
 
-def _validate_iri(iri: str) -> None:
+def _validate_iri(iri: str, where: str = "") -> None:
     """M2 fix: Reject forbidden characters in IRI references.
 
     Per the N3 spec, IRIREFs must not contain: { } | ^ \\ ` "
@@ -219,7 +238,8 @@ def _validate_iri(iri: str) -> None:
     content = iri[1:-1]
     for char in content:
         if char in _IRI_FORBIDDEN:
-            raise ParseError(f"Forbidden character {char!r} in IRI: {iri}")
+            raise ParseError(
+                f"Forbidden character {char!r} in IRI {iri} at {where}")
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +252,7 @@ class ParseError(Exception):
 
 class Parser:
     def __init__(self, text: str, source: str = "") -> None:
-        self._toks = tokenize(text)
+        self._toks = tokenize(text, source)
         self._i = 0
         self._src = source
         self._pm = PrefixManager()
@@ -308,6 +328,11 @@ class Parser:
                     source=self._src,
                     is_backward=True,
                 ))
+        reject_cyclic_lists(
+            (t.subject.name, t.object.name) for t in self._triples
+            if t.predicate in (RDF_FIRST, RDF_REST)
+            and isinstance(t.subject, Existential)
+            and isinstance(t.object, Existential))
         return ParsedDocument(
             triples=self._triples,
             quads=list(self._quads),
@@ -370,7 +395,9 @@ class Parser:
     def _do_base(self) -> None:
         self._eat("BASE")
         self._pm._base = self._resolve_iri(self._eat("IRI").v[1:-1])
-        self._eat("DOT")
+        # DOT is absent in the SPARQL style.
+        if self._peek().t == "DOT":
+            self._eat("DOT")
 
     def _do_quantifier(self) -> None:
         """Consume @forSome/@forAll <var>, <var> . and store variable names.
@@ -394,7 +421,7 @@ class Parser:
                 self._forall_iris.add(self._resolve_iri(t.v[1:-1]))
             elif not is_forsome and t.t == "PNAME":
                 self._eat("PNAME")
-                node = self._pm.expand(t.v)
+                node = self._expand(t.v, t)
                 if isinstance(node, NamedNode):
                     self._forall_iris.add(node.value)
             else:
@@ -892,7 +919,7 @@ class Parser:
         # invalid.  Path expressions after a term are compiled by _maybe_path.
         if t.t in ("OP_FWD", "OP_REV"):
             raise ParseError(
-                f"Unexpected path operator {t.v!r} at {self._src}:{self._i} "
+                f"Unexpected path operator {t.v!r} at {self._where(t)} "
                 "— a path step must follow a subject term"
             )
 
@@ -900,7 +927,7 @@ class Parser:
         # ``res:COUNTRY_United%20States`` — expanded directly.
         if t.t == "PNAME":
             self._eat("PNAME")
-            return self._maybe_path(self._pm.expand(t.v))
+            return self._maybe_path(self._expand(t.v, t))
 
         # Keyword tokens that can appear as local names in prefixed names
         _LOCAL_NAME_TOKENS = frozenset(("KW", "IS_KW", "HAS_KW", "OF_KW", "GRAPH_KW", "TRUE", "FALSE"))
@@ -919,7 +946,7 @@ class Parser:
                     local += self._eat_any().v
             else:
                 local = ""
-            return self._maybe_path(self._pm.expand(":" + local))
+            return self._maybe_path(self._expand(":" + local, t))
 
         # Prefixed name: ex:foo → KW + COLON + KW
         # Also handles ex:3outof5 → KW + COLON + NUM + KW
@@ -935,7 +962,7 @@ class Parser:
                     local += self._eat_any().v
             else:
                 local = ""
-            return self._maybe_path(self._pm.expand(prefix + ":" + local))
+            return self._maybe_path(self._expand(prefix + ":" + local, t))
 
         if t.t == "IRI":
             self._eat("IRI")
@@ -971,8 +998,8 @@ class Parser:
         # Bare keyword → expand as local name
         if t.t == "KW":
             self._eat("KW")
-            return self._pm.expand(t.v)
-        raise ParseError(f"Unexpected {t.t} '{t.v}' at {self._src}:{self._i}")
+            return self._expand(t.v, t)
+        raise ParseError(f"Unexpected {t.t} '{t.v}' at {self._where(t)}")
 
     def _maybe_path(self, term: Term) -> Term:
         """After parsing a term, expand any following ! (forward) or ^ (reverse) path ops.
@@ -1019,20 +1046,20 @@ class Parser:
 
         if t.t == "PNAME":
             self._eat("PNAME")
-            return self._pm.expand(t.v)
+            return self._expand(t.v, t)
 
         if t.t == "COLON":
             self._eat("COLON")
             lt = self._peek()
             local = self._eat_any().v if lt.t in _LOCAL_NAME_TOKENS else ""
-            return self._pm.expand(":" + local)
+            return self._expand(":" + local, t)
 
         if t.t == "KW" and self._i + 1 < len(self._toks) and self._toks[self._i + 1].t == "COLON":
             prefix = self._eat("KW").v
             self._eat("COLON")
             lt = self._peek()
             local = self._eat_any().v if lt.t in _LOCAL_NAME_TOKENS else ""
-            return self._pm.expand(prefix + ":" + local)
+            return self._expand(prefix + ":" + local, t)
 
         if t.t == "IRI":
             self._eat("IRI")
@@ -1045,7 +1072,7 @@ class Parser:
                 self._var_scope[name] = Variable(name)
             return self._var_scope[name]
 
-        raise ParseError(f"Expected IRI or prefixed name in path at {self._src}:{self._i}")
+        raise ParseError(f"Expected IRI or prefixed name in path at {self._where(t)}")
 
     # -- blank nodes ---------------------------------------------------------
 
@@ -1090,7 +1117,7 @@ class Parser:
             v = v[3:-3]
         elif v.startswith("'''") and v.endswith("'''"):
             v = v[3:-3]
-        elif v.startswith('"') and v.endswith('"'):
+        elif t.t == "STR":
             v = v[1:-1]
 
         # M1 fix: Decode escape sequences
@@ -1108,7 +1135,9 @@ class Parser:
                 if isinstance(dt_term, NamedNode):
                     dt = dt_term
                 else:
-                    raise ParseError(f"Expected IRI or prefixed name after ^^, got {nt.t} '{nt.v}'")
+                    raise ParseError(
+                        f"Expected IRI or prefixed name after ^^, "
+                        f"got {nt.t} '{nt.v}' at {self._where(nt)}")
             return Literal(v, datatype=dt)
 
         # Language tag
@@ -1267,9 +1296,18 @@ class Parser:
     def _eat(self, kind: str) -> Tok:
         t = self._peek()
         if t.t != kind:
-            raise ParseError(f"Expected {kind}, got {t.t} '{t.v}' at {self._src}:{self._i}")
+            raise ParseError(f"Expected {kind}, got {t.t} '{t.v}' at {self._where(t)}")
         self._i += 1
         return t
+
+    def _where(self, tok: Tok) -> str:
+        return f"{self._src}:{tok.line}"
+
+    def _expand(self, qname: str, tok: Tok) -> NamedNode:
+        try:
+            return self._pm.expand(qname)
+        except ParseError as exc:
+            raise ParseError(f"{exc} at {self._where(tok)}") from None
 
     def _eof(self) -> bool:
         return self._peek().t == "EOF"
@@ -1291,6 +1329,31 @@ def _to_term(obj) -> Term:
     if isinstance(obj, BNode):
         return Existential(str(obj))
     raise ValueError(f"Unknown rdflib term: {type(obj)}")  # pragma: no cover — rdflib only returns URIRef, Literal, BNode
+
+
+def reject_cyclic_lists(links: Iterable[tuple[str, str]]) -> None:
+    """Raise ParseError when a list contains itself.
+
+    *links* holds the (subject, object) blank nodes of each ``rdf:first`` and
+    ``rdf:rest`` triple.
+    """
+    successors: dict[str, list[str]] = {}
+    pending: dict[str, int] = {}   # node -> number of links that point to it
+    for s, o in links:
+        successors.setdefault(s, []).append(o)
+        pending[o] = pending.get(o, 0) + 1
+        pending.setdefault(s, 0)
+    ready = [n for n, count in pending.items() if count == 0]
+    while ready:
+        node = ready.pop()
+        del pending[node]
+        for successor in successors.get(node, ()):
+            pending[successor] -= 1
+            if pending[successor] == 0:
+                ready.append(successor)
+    if pending:
+        raise ParseError("Cyclic RDF list: a list contains itself, through "
+                         + ", ".join(f"_:{n}" for n in sorted(pending)[:5]))
 
 
 def _graph_to_triples(g) -> list[Triple]:
@@ -1319,6 +1382,10 @@ def _graph_to_triples(g) -> list[Triple]:
                 if s in rests:
                     malformed.add(s)
                 rests[s] = o
+    reject_cyclic_lists(
+        (str(s), str(o)) for s, p, o in g
+        if p in (rdf_first, rdf_rest)
+        and isinstance(s, BNode) and isinstance(o, BNode))
     chain_nodes = {n for n in firsts if n in rests and n not in malformed}
 
     list_heads: dict = {}   # chain head -> ListTerm (memoised)
@@ -1337,12 +1404,10 @@ def _graph_to_triples(g) -> list[Triple]:
         if head in list_heads:
             return list_heads[head]
         chain = []
-        seen: set = set()
         cur = head
         while cur != rdf_nil:
-            if not isinstance(cur, BNode) or cur not in chain_nodes or cur in seen:
-                return None  # broken or cyclic chain — leave as raw triples
-            seen.add(cur)
+            if not isinstance(cur, BNode) or cur not in chain_nodes:
+                return None  # broken chain — leave as raw triples
             chain.append(cur)
             cur = rests[cur]
         lt = ListTerm(items=tuple(convert(firsts[n]) for n in chain))
@@ -1364,7 +1429,13 @@ def _graph_to_triples(g) -> list[Triple]:
 def load_data_file(path: str | Path) -> ParsedDocument:
     """Load pure data N3/Turtle via rdflib."""
     g = Graph()
-    g.parse(str(path), format="turtle")
+    # An open file, not a path: rdflib would download a path that is a URL.
+    with open(path, "rb") as f:
+        try:
+            g.parse(file=f, format="turtle",
+                    publicID=Path(path).absolute().as_uri())
+        except BadSyntax as exc:
+            raise ParseError(f"Bad syntax in {path}: {exc}") from exc
     pm = PrefixManager()
     return ParsedDocument(
         triples=_graph_to_triples(g),

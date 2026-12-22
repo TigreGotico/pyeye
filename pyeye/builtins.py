@@ -19,11 +19,9 @@ import re as _re
 import math as _math
 import time as _time
 import subprocess as _subprocess
-import urllib.request as _urllib
 import statistics as _statistics
 import itertools as _itertools
 import ast as _ast
-import ipaddress as _ipaddress
 import urllib.parse as _urllib_parse
 import shlex as _shlex
 import sys as _sys
@@ -31,6 +29,7 @@ from fractions import Fraction as _Fraction
 from typing import Protocol
 
 from pyeye.term import NamedNode, Literal, Variable, Existential, Triple, Term, Formula, ListTerm
+from pyeye.net import FetchError, fetch as _fetch
 from pyeye.store import TripleStore
 
 # Arbitrary-precision integer arithmetic (math:product / math:exponentiation
@@ -44,6 +43,8 @@ if hasattr(_sys, "set_int_max_str_digits"):
 class EngineProto(Protocol):
     """Minimal engine interface builtins need."""
     store: TripleStore
+    allow_shell: bool
+    _builtins: dict[str, Builtin]
     _skolem_counter: int
 
 
@@ -1211,7 +1212,7 @@ def e_closure(args: list[Term], engine: EngineProto) -> Term | None:
         temp_store.add(Triple(t.subject, t.predicate, t.object))
 
     # Create a temporary engine and run forward chaining
-    temp_engine = Engine()
+    temp_engine = Engine(builtins=engine._builtins, allow_shell=engine.allow_shell)
     temp_engine.store = temp_store
     temp_engine._rules = list(graph_rules)
     temp_engine.run()
@@ -1349,18 +1350,23 @@ def e_transaction(args: list[Term], engine: EngineProto) -> list[Triple] | None:
 
 
 # ---------------------------------------------------------------------------
-# Security: Safe command allowlist for e:exec/e:shell
+# External commands (e:exec, log:shell) and downloads (log:ask)
 # ---------------------------------------------------------------------------
 
+class ShellDisabledError(RuntimeError):
+    """Raised when a rule asks for a command and ``allow_shell`` is off."""
+
+
+# Programs that only print to stdout. A program that can start another program
+# (awk, find, sed, sort, file), write a file (uniq) or open a network
+# connection (curl, wget, ping, dig) must not be in this set.
 _SAFE_COMMANDS: frozenset[str] = frozenset({
     # Information
     "echo", "date", "uname", "whoami", "hostname", "id", "uptime",
     # File operations (read-only)
-    "cat", "head", "tail", "wc", "ls", "find", "stat", "file", "md5sum", "sha256sum",
-    # Network (safe)
-    "curl", "wget", "ping", "dig", "nslookup",
+    "cat", "head", "tail", "wc", "ls", "stat", "md5sum", "sha256sum",
     # Text processing
-    "grep", "awk", "sed", "sort", "uniq", "tr", "cut",
+    "grep", "tr", "cut",
     # Math
     "bc", "expr",
     # System info
@@ -1368,91 +1374,73 @@ _SAFE_COMMANDS: frozenset[str] = frozenset({
 })
 
 
-def _safe_run_command(cmd_str: str, *, return_stdout: bool = False) -> str | int:
-    """Run a command safely: no shell, args parsed with shlex, allowlist enforced.
+def _run_command(cmd_str: str, engine: EngineProto) -> tuple[int, str]:
+    """Run an allowlisted command without a shell. Return (exit code, stdout).
 
-    Returns stdout (if return_stdout=True) or exit code (if False).
+    A refused or failed command gives ``(-1, "")``. The command must be a bare
+    name: a path such as ``/tmp/x/cat`` could name any program.
     """
+    if engine is None or not engine.allow_shell:
+        raise ShellDisabledError(
+            f"A rule tried to run the command {cmd_str!r}, but commands are "
+            "disabled. To permit commands, pass allow_shell=True to execute() "
+            "or --allow-shell to the pyeye command."
+        )
     try:
         parts = _shlex.split(cmd_str)
     except ValueError:
-        return "" if return_stdout else -1
-    if not parts:
-        return "" if return_stdout else -1
-    base = parts[0].split("/")[-1]  # Allow "ls" even if path is "/bin/ls"
-    if base not in _SAFE_COMMANDS:
-        return "" if return_stdout else -1  # Silently reject
+        return -1, ""
+    if not parts or parts[0] not in _SAFE_COMMANDS:
+        return -1, ""
     try:
         result = _subprocess.run(
-            parts, shell=False, capture_output=True, text=True, timeout=30
+            parts, shell=False, stdin=_subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=30,
         )
-        if return_stdout:
-            return result.stdout
-        return result.returncode
-    except Exception:  # pragma: no cover — subprocess exceptions require process failure
-        return "" if return_stdout else -1
+    except (OSError, ValueError, _subprocess.SubprocessError):
+        return -1, ""
+    return result.returncode, result.stdout
 
 
 def e_exec(args: list[Term], engine: EngineProto) -> Term | None:
-    """Execute a safe command and return the exit code.
+    """Run an allowlisted command and return its exit code.
 
-    Only commands in the allowlist are permitted (no shell injection).
-    e:exec("ls -l /tmp") → "0" (exit code as string).
+    Needs ``allow_shell``. e:exec("ls -l /tmp") → "0".
     """
     if _unground(args):
         return None
-    code = _safe_run_command(_str_val(args[0]))
-    return Literal(str(code))
+    return Literal(str(_run_command(_str_val(args[0]), engine)[0]))
 
 
 def e_shell(args: list[Term], engine: EngineProto) -> Term | None:
-    """Execute a safe command and return stdout.
+    """Run an allowlisted command and return its stdout.
 
-    Only commands in the allowlist are permitted (no shell injection).
-    e:shell("echo hello") → "hello".
+    Needs ``allow_shell``. e:shell("echo hello") → "hello".
     """
     if _unground(args):
         return None
-    stdout = _safe_run_command(_str_val(args[0]), return_stdout=True)
-    return Literal(stdout)
+    return Literal(_run_command(_str_val(args[0]), engine)[1])
+
+
+_ASK_MAX_BYTES = 10_000
 
 
 def log_ask(args: list[Term], engine: EngineProto) -> Term | None:
-    """Perform an HTTP/HTTPS GET request and return the response body.
+    """Return the start of an HTTP/HTTPS response body, or None on failure.
 
-    log:ask("http://example.org/data") → response content (limited to 10KB).
-
-    SSRF protection: rejects URLs targeting private IP ranges, file://,
-    ftp://, and other non-HTTP schemes.
+    The address checks are in :mod:`pyeye.net`.
     """
     if _unground(args):
         return None
-    url = _str_val(args[0])
-
-    # Validate URL
-    parsed = _urllib_parse.urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        return None  # Reject file://, ftp://, etc.
-
-    # SSRF protection: reject private IP ranges
-    if parsed.hostname:
-        try:
-            ip = _ipaddress.ip_address(parsed.hostname)
-            if ip.is_private or ip.is_loopback or ip.is_link_local:
-                return None
-        except ValueError:
-            pass  # Not an IP (hostname) — allow, DNS resolution happens at fetch time
-
-    try:  # pragma: no cover — requires live network access
-        with _urllib.urlopen(url, timeout=30) as response:
-            content = response.read().decode("utf-8", errors="replace")
-            return Literal(content[:10000])  # Limit to 10KB
-    except Exception:
+    try:
+        body = _fetch(_str_val(args[0]), max_bytes=_ASK_MAX_BYTES, truncate=True)
+    except FetchError:
         return None
+    return Literal(body.decode("utf-8", errors="replace"))
 
 
 def log_shell(args: list[Term], engine: EngineProto) -> Term | None:
-    """Execute shell command and return stdout (alias for e:shell)."""
+    """Run a command and return its stdout (alias for e:shell)."""
     return e_shell(args, engine)
 
 
@@ -2916,7 +2904,7 @@ def log_notIncludes(args: list[Term], engine: EngineProto) -> Term | None:
 def log_isBuiltin(args: list[Term], engine: EngineProto) -> Term | None:
     if _unground(args): return None
     uri = _str_val(args[0])
-    return _bool_result(uri in BUILTIN_REGISTRY)
+    return _bool_result(uri in engine._builtins)
 
 def log_isomorphic(args: list[Term], engine: EngineProto) -> Term | None:
     if _unground(args): return None

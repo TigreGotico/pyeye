@@ -48,7 +48,7 @@ Load a data file (N3 or Turtle). Repeatable — each `--n3` flag adds another fi
 pyeye --n3 facts1.ttl --n3 facts2.ttl --query rules.n3
 ```
 
-Both local file paths and `http://`/`https://` URLs are accepted. Remote files are fetched over the network. SSRF protection is active: URLs targeting private IP ranges are rejected.
+Both local file paths and `http://`/`https://` URLs are accepted. Remote files are downloaded from public addresses only. See [Security](../SECURITY.md).
 
 ### `--query FILE`
 
@@ -147,7 +147,11 @@ pyeye --n3 data.ttl --query rules.n3 --tactic limited-answer 100
 
 ### `--query-goal TRIPLE`
 
-Backward-chain from a specific goal triple. The triple is specified as a comma-separated `S,P,O` string of full IRIs. Use `?Name` for variable positions.
+Backward-chain from a specific goal triple. The triple is a comma-separated `S,P,O` string. Each position is one of these:
+
+- `?Name`: a variable. A name that occurs twice is one variable, so both positions have the same value.
+- a number, `true`, `false` or a quoted string: an N3 literal, for example `30`, `"Ana"`, `"Ana"@pt` or `"2024-01-01"^^<http://www.w3.org/2001/XMLSchema#date>`.
+- other text: a full IRI, with or without `<>`.
 
 ```bash
 pyeye --n3 data.ttl --query rules.n3 --query-goal "http://ex.org/bob,http://ex.org/child,?X"
@@ -191,11 +195,11 @@ pyeye --n3 data.ttl --query rules.n3 --explain --explain-format dot | dot -Tpng 
 
 ### `--not-entail`
 
-Check that no entailment occurred at all. If any triple was derived, a `# not-entail check failed` line is printed to stderr (suppressed by `--quiet`). The exit code is unchanged.
+Check that no entailment occurred at all. Input triples do not count, also with `--pass`. If any triple was derived, a `# not-entail check failed` line is printed to stderr (suppressed by `--quiet`). The exit code is unchanged.
 
 ### `--not-entail-triple S,P,O`
 
-Check that a specific triple was NOT derived. The triple is specified as a comma-separated `S,P,O` string of full IRIs. A failed check (the triple WAS derived) is reported on stderr; the exit code is unchanged.
+Check that a specific triple was NOT derived. The triple has the same form as in `--query-goal`. A failed check (the triple WAS derived) is reported on stderr; the exit code is unchanged.
 
 ```bash
 pyeye --n3 data.ttl --query rules.n3 --not-entail-triple \
@@ -232,6 +236,14 @@ pyeye --n3 http://example.org/data.ttl --cache-dir ./.pyeye-cache
 
 ---
 
+## Commands in rules
+
+### `--allow-shell`
+
+Permit rules to run allowlisted commands with `e:exec` and `log:shell`. Without this flag, a rule that calls one of them stops the run with an error. See [Security](../SECURITY.md).
+
+---
+
 ## Diagnostics
 
 ### `--statistics`
@@ -259,7 +271,7 @@ pyeye --n3 data.ttl --query rules.n3 --statistics --quiet
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | Error (parse error, file not found, blocked URL, malformed `--query-goal`, etc.) |
+| `1` | Error (parse error, file not found, blocked URL, malformed goal, command without `--allow-shell`, etc.) |
 
 Errors are printed to stderr in the form `pyeye: error: <message>`.
 

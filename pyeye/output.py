@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from pyeye.parser import ParseError, reject_cyclic_lists
 from pyeye.term import NamedNode, Literal, Variable, Existential, Formula, Triple, Term
 from pyeye.term import TripleTerm, FormulaTerm, Quad, NegativeSurface, SetTerm, ListTerm
 
@@ -99,6 +100,13 @@ class N3Writer:
                      if isinstance(t.predicate, NamedNode)}
             if preds == {self._RDF_FIRST, self._RDF_REST}:
                 list_nodes.add(name)
+        try:
+            reject_cyclic_lists(
+                (n, t.object.name) for n in list_nodes for t in by_subj[n]
+                if isinstance(t.object, Existential))
+        except ParseError:
+            # Rules derived a list that contains itself: it has no (...) form.
+            return set()
         return list_nodes
 
     def _render_list(self, head: Existential, list_nodes: set[str],

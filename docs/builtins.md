@@ -523,8 +523,8 @@ The second argument is the datatype IRI as a string.
 | `log:becomes` | `?Old log:becomes ?New` | Retract old triples, assert new |
 | `log:version` | `?X log:version ?V` | Return pyeye version string |
 | `log:trace` | `?X log:trace true` | Print args to stderr (debug) |
-| `log:ask` | `?URL log:ask ?Body` | HTTP GET request, returns body (max 10KB, SSRF-protected) |
-| `log:shell` | `?Cmd log:shell ?Out` | Run a safe allowlisted shell command, return stdout |
+| `log:ask` | `?URL log:ask ?Body` | HTTP GET request, returns body (first 10,000 bytes; public addresses only) |
+| `log:shell` | `?Cmd log:shell ?Out` | Run an allowlisted command, return stdout (needs `allow_shell`) |
 | `log:hasPrefix` | `(?URI ?Prefix) log:hasPrefix true` | True if URI starts with Prefix |
 | `log:allPossibleCases` | `(?Var) log:allPossibleCases ?Cases` | Declare case list for proof-by-cases |
 | `log:forAllIn` | `(?Conds) log:forAllIn ?Scope` | Check all cases are covered |
@@ -681,8 +681,8 @@ The `e:` namespace contains extensions specific to the EYE reasoner that have no
 |---------|--------|-------------|
 | `e:calculate` | `?Expr e:calculate ?Result` | Evaluate a safe Python expression (ast.literal_eval) |
 | `e:derive` | `(?FnName ?A ?B ...) e:derive ?Result` | Call a registered Python function by name |
-| `log:shell` | `?Cmd log:shell ?Output` | Run allowlisted shell command, return stdout |
-| `e:exec` | `?Cmd e:exec ?ExitCode` | Run allowlisted shell command, return exit code |
+| `log:shell` | `?Cmd log:shell ?Output` | Run an allowlisted command, return stdout (needs `allow_shell`) |
+| `e:exec` | `?Cmd e:exec ?ExitCode` | Run an allowlisted command, return its exit code (needs `allow_shell`) |
 | `e:fileString` | `?Path e:fileString ?Content` | Read file content as string |
 | `e:closure` | `?GraphID e:closure ?GraphID` | Compute deductive closure of a named graph |
 | `e:becomes` | `(?OldS ?OldP ?OldO ?NewS ?NewP ?NewO) e:becomes ?New` | Retract old, assert new |
@@ -877,7 +877,7 @@ Marks `:reachable` for memoization during backward chaining. Without this, a rec
 You can register your own Python functions as N3 builtins:
 
 ```python
-from pyeye import execute
+from pyeye import BUILTIN_REGISTRY, execute
 from pyeye.term import Variable, Literal, NamedNode
 from pyeye.builtins import MultiResult
 
@@ -902,9 +902,13 @@ result = execute(
         { ?R :celsius ?C . ?C fn:celsiusToF ?F }
             => { ?R :fahrenheit ?F } .
     """],
-    builtins={"http://example.org/fn#celsiusToF": celsius_to_fahrenheit},
+    builtins={**BUILTIN_REGISTRY,
+              "http://example.org/fn#celsiusToF": celsius_to_fahrenheit},
 )
 ```
+
+The `builtins` dict replaces the default set. Spread `BUILTIN_REGISTRY` (from
+`pyeye`) into it to keep the default builtins.
 
 ### Builtin protocol
 

@@ -32,7 +32,8 @@ result = execute(
     pass_mode=False,       # include original facts in output
     explain=False,         # generate proof traces
     explain_format="n3",   # "n3" | "dot" | "html"
-    builtins={},           # dict of extra builtin functions
+    builtins=None,         # dict that replaces the default builtins
+    allow_shell=False,     # permit e:exec and log:shell to run commands
     max_steps=10_000,      # hard cap on rule firings (-1 = unlimited)
     timeout_seconds=30.0,  # wall-clock timeout (None = unlimited)
 )
@@ -268,7 +269,7 @@ def celsius_to_fahrenheit(args, engine):
 result = execute(
     data_strings=[data],
     rule_strings=[rules],
-    builtins={"http://example.org/fn#celsiusToF": celsius_to_fahrenheit},
+    builtins={**BUILTIN_REGISTRY, "http://example.org/fn#celsiusToF": celsius_to_fahrenheit},
 )
 ```
 

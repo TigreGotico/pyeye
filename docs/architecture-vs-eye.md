@@ -278,4 +278,4 @@ skolemisation of unbound head variables.
 | On-stack cut loop detection | can under-derive on legitimate re-entry | eyeling visited multiset with controlled re-entry |
 | Inline (non-phased) scoped builtins | `collectAllIn`/`forAllIn` read incomplete closure | EYE/eyeling two-phase scoped fixpoint |
 
-See the corpus harness for the current per-scenario status.
+`run_corpus.py --results FILE.json` writes the status of each scenario.

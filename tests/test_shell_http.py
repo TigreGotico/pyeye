@@ -6,6 +6,7 @@ import pytest
 
 from pyeye import execute
 from pyeye.builtins import e_exec, e_shell, log_ask, log_collectAllIn
+from pyeye.engine import Engine
 from pyeye.term import Literal, Variable, NamedNode, Triple
 
 
@@ -20,20 +21,20 @@ class TestShellExec:
 
     def test_exec_exit_code(self):
         """e:exec returns exit code."""
-        result = e_exec([L("echo hello")], None)
+        result = e_exec([L("echo hello")], Engine(allow_shell=True))
         assert result is not None
         assert result.value == "0"
 
     def test_exec_nonzero_exit(self):
         """e:exec returns exit code for failing commands."""
         # Use a command that's in the allowlist but will fail
-        result = e_exec([L("grep 'NONEXISTENT_PATTERN' /dev/null")], None)
+        result = e_exec([L("grep 'NONEXISTENT_PATTERN' /dev/null")], Engine(allow_shell=True))
         assert result is not None
         assert result.value == "1"  # grep returns 1 when no match
 
     def test_shell_output(self):
         """e:shell returns stdout."""
-        result = e_shell([L("echo hello")], None)
+        result = e_shell([L("echo hello")], Engine(allow_shell=True))
         assert result is not None
         assert "hello" in result.value
 
@@ -44,14 +45,6 @@ class TestShellExec:
 
 class TestLogAsk:
     """log:ask builtin (HTTP GET)."""
-
-    def test_ask_returns_content(self):
-        """log:ask returns response content (or None on failure)."""
-        # This test may fail in offline environments
-        result = log_ask([L("http://example.org")], None)
-        # Either returns content or None (network unavailable)
-        # We just verify it doesn't crash
-        assert result is None or isinstance(result, Literal)
 
     def test_unground_skips(self):
         assert log_ask([V("X")], None) is None

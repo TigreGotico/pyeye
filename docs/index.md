@@ -15,7 +15,7 @@
 | **Working with builtins** | [Builtins Reference](builtins.md) |
 | **Troubleshooting a problem** | [FAQ](faq.md) |
 | **Curious how pyeye relates to EYE/eyeling** | [Architecture](architecture-vs-eye.md) |
-| **Running untrusted N3** | [Security](../SECURITY.md) — dangerous builtins, safe mode, SSRF protection |
+| **Running untrusted N3** | [Security](../SECURITY.md) — builtins with system access, commands, downloads |
 
 ## Document index
 
@@ -283,7 +283,7 @@ pyeye --n3 family.ttl --query rules.n3 --pass --statistics --entail
 | Proof traces | N3, DOT (Graphviz), HTML, and EYE-compatible `reason:` proof output |
 | Full N3 grammar | Triple terms, formula terms, paths, sets, has/is/of sugar, negative surfaces |
 | TriG named graphs | `GRAPH <g> { ... }` syntax with graph-scoped queries |
-| HTTP data loading | Remote files with caching, SSRF protection |
+| HTTP data loading | Remote files with caching, from public addresses only |
 | Not-entail checking | Verify a triple is NOT derivable |
 
 ---

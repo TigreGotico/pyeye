@@ -61,6 +61,7 @@ class TestQuantifierParsing:
     def test_quantifier_with_formula_top(self):
         """Quantifier directive before a formula at the top level."""
         doc = parse_n3(
+            "@prefix : <http://ex.org/> .\n"
             "@forSome ?S .\n"
             "{?S :p :o} => {:a :q :b} ."
         )

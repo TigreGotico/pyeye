@@ -152,7 +152,7 @@ def my_fn(args: list[Term], engine) -> Term | None:
     ...
 ```
 
-Register at `execute()` time: `builtins={"http://my.org/fn#myFn": my_fn}`.
+Register at `execute()` time: `builtins={**BUILTIN_REGISTRY, "http://my.org/fn#myFn": my_fn}`.
 
 ### Step 7 — Real-World Pattern: Config Management
 

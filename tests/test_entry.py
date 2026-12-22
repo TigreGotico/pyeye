@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from pyeye.entry import execute, Result
-from pyeye.term import NamedNode, Literal
+from pyeye.term import ListTerm, Literal, NamedNode, Triple, Variable
 
 
 class TestExecuteAPI:
@@ -161,3 +163,40 @@ class TestInlineQueryRules:
         )
         assert ":a :answer :b" in r.triples.replace("<http://ex.org/a>", ":a").replace(
             "<http://ex.org/answer>", ":answer").replace("<http://ex.org/b>", ":b")
+
+
+class TestQueryVariables:
+    DATA = "@prefix : <http://ex.org/> .\n:a :k :b . :c :k :c ."
+
+    def test_variables_with_one_name_are_one_variable(self):
+        k = NamedNode("http://ex.org/k")
+        r = execute(rule_strings=[self.DATA],
+                    query=Triple(Variable("W"), k, Variable("W")))
+        assert r.query_answers == [{"W": NamedNode("http://ex.org/c")}]
+
+    def test_same_name_inside_a_list(self):
+        r = execute(
+            rule_strings=["@prefix : <http://ex.org/> .\n(1 2) :k 1 . (3 4) :k 5 ."],
+            query=Triple(ListTerm((Variable("A"), Variable("B"))),
+                         NamedNode("http://ex.org/k"), Variable("A")))
+        assert [{n: v.value for n, v in b.items()} for b in r.query_answers] == [
+            {"A": "1", "B": "2"}]
+
+
+class TestDerivedCount:
+    DATA = "@prefix : <http://ex.org/> .\n:a :p :b . :c :p :d ."
+    RULE = "@prefix : <http://ex.org/> .\n{ :a :p ?Y } => { :a :q ?Y } ."
+
+    @pytest.mark.parametrize("mode", [{}, {"pass_mode": True}, {"pass_all": True}])
+    def test_input_triples_are_not_derived(self, mode):
+        assert execute(data_strings=[self.DATA], **mode).stats["derived"] == 0
+        r = execute(data_strings=[self.DATA], rule_strings=[self.RULE], **mode)
+        assert r.stats["derived"] == 1
+
+    @pytest.mark.parametrize("pass_mode", [False, True])
+    def test_entailed_triples_are_derived(self, pass_mode):
+        data = ("@prefix : <http://ex.org/> . @prefix rdfs: "
+                "<http://www.w3.org/2000/01/rdf-schema#> .\n"
+                ":s rdfs:subPropertyOf :t . :a :s :b .")
+        r = execute(data_strings=[data], entail=True, pass_mode=pass_mode)
+        assert r.stats["derived"] == 1

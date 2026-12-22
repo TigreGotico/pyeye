@@ -197,13 +197,14 @@ class Engine:
         djiti_debug: bool = False,
         explain: bool = False,
         timeout_seconds: float | None = 30.0,
+        allow_shell: bool = False,
     ) -> None:
         self.store = TripleStore()
         self._rules: list[Rule] = []
         self._derived_rule_hashes: set[int] = set()
-        self._builtins: dict[str, Builtin] = {**BUILTIN_REGISTRY}
-        if builtins:
-            self._builtins.update(builtins)
+        self._builtins: dict[str, Builtin] = dict(
+            BUILTIN_REGISTRY if builtins is None else builtins)
+        self.allow_shell = allow_shell
         self._max_steps = max_steps
         self._limit_answers = limit_answers
         self._timeout_seconds = timeout_seconds
@@ -1118,8 +1119,9 @@ class Engine:
         resolved = [self._resolve_binding_chains(b) for b in raw]
 
         # Deduplicate: keep only the query variables
-        query_var_ids = {t.id for t in (query.subject, query.predicate, query.object)
-                        if isinstance(t, Variable)}
+        query_var_ids: set[int] = set()
+        for t in (query.subject, query.predicate, query.object):
+            self._collect_var_ids(t, query_var_ids)
         seen: set[tuple] = set()
         unique: list[Binding] = []
         for b in resolved:

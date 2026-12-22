@@ -39,7 +39,7 @@ Python 3.11+ required.
 | 10 | `10_aggregation` | Collect & count | `log:collectAllIn`, `log:forAllIn`, `list:length` |
 | 11 | `11_proof_traces` | Explain derivations | `explain=True`, HTML/DOT/N3 proof output |
 | 12 | `12_named_graphs` | Multiple graph contexts | TriG `GRAPH {}`, quad store, named-graph scoping |
-| 13 | `13_custom_builtins` | Extend the engine | `builtins={}`, custom `fn(args, engine)` protocol |
+| 13 | `13_custom_builtins` | Extend the engine | `builtins={**BUILTIN_REGISTRY, ...}`, custom `fn(args, engine)` protocol |
 | 14 | `14_routing_problem` | Real-world graph search | Transitive closure, route planning, `math:sum` |
 | 15 | `15_peano_arithmetic` | Recursive arithmetic | Deep backward chaining, tabling, `ReasoningTimeoutError` |
 | 16 | `16_crypto_builtins` | Content hashing | `crypto:sha256`, `crypto:md5`, duplicate detection |
@@ -249,7 +249,7 @@ def my_builtin(args: list[Term], engine) -> Term | None:
         return None  # inputs unbound — skip
     return Literal(str(compute(args[0])))
 
-result = execute(..., builtins={"http://example.org/fn#myFunc": my_builtin})
+result = execute(..., builtins={**BUILTIN_REGISTRY, "http://example.org/fn#myFunc": my_builtin})
 ```
 
 The engine passes all arguments (including the output variable) as `args`.
@@ -479,7 +479,7 @@ def fn(args, engine):
     if isinstance(args[0], Variable): return None  # unbound input
     return Literal(process(args[0].value))
 
-execute(..., builtins={"http://my.org/fn#process": fn})
+execute(..., builtins={**BUILTIN_REGISTRY, "http://my.org/fn#process": fn})
 ```
 
 ---

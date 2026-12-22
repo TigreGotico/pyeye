@@ -1,88 +1,105 @@
-# Security Considerations
+# Security
 
-pyeye is a reasoning engine that executes N3 rules. Some builtins run external
-commands, read local files, or make network requests. This document describes
-the security model and how to run pyeye safely on untrusted input.
+pyeye runs N3 rules. A rule can call a builtin that reads a local file or
+downloads a URL. When the caller permits it, a rule can also run a command. This
+page states what each of these builtins can do and how to run rules that you do
+not trust.
 
-Namespace prefixes used below:
+Namespace prefixes on this page:
 
 - `e:` = `http://eulersharp.sourceforge.net/2003/03swap/log-rules#`
 - `log:` = `http://www.w3.org/2000/10/swap/log#`
 
+`tests/test_security.py` tests the behaviour that this page describes.
+
 ## Builtins with system access
 
-| Builtin | Capability |
-| :--- | :--- |
-| `e:exec` | Runs an allowlisted external command, returns its exit code |
-| `log:shell` | Runs an allowlisted external command, returns its stdout |
-| `e:fileString` | Reads any local file the process can read |
-| `log:ask` | HTTP/HTTPS GET request, returns the body (capped at 10KB) |
-| HTTP data loading | `data_paths=["http://…"]` / `--n3 http://…` fetches remote documents |
+| Builtin | Capability | Default |
+| :--- | :--- | :--- |
+| `e:exec` | Runs an allowlisted command and returns its exit code | Off |
+| `log:shell` | Runs an allowlisted command and returns its stdout | Off |
+| `e:fileString` | Reads any local file that the process can read | On |
+| `log:ask` | Sends an HTTP or HTTPS GET request and returns the start of the body | On |
 
-`e:calculate` evaluates expressions with `ast.literal_eval` (literals only) and
-cannot execute arbitrary code.
+## Command execution
 
-## Command execution (`e:exec`, `log:shell`)
+Rules cannot run commands by default. A rule that calls `e:exec` or `log:shell`
+raises `ShellDisabledError`, and no process starts.
 
-Command strings are split with `shlex` and run via
-`subprocess.run(..., shell=False, timeout=30)`. No shell is involved, so
-`;`, `|`, `$()` and similar shell syntax are not interpreted. Only commands
-whose basename is on this allowlist run; anything else fails silently:
+To permit commands, pass `allow_shell=True` to `execute()` or `Engine()`, or
+`--allow-shell` to the `pyeye` command. Do this only for rules that you trust.
+
+With the switch on, these limits apply:
+
+- The command runs without a shell, for at most 30 seconds.
+- The program must be on the allowlist below. Another program does not start:
+  `e:exec` returns `-1` and `log:shell` returns an empty string.
+- The program must be a bare name, which the system finds through `PATH`. A path
+  such as `/tmp/x/cat` is refused.
 
 ```
 echo, date, uname, whoami, hostname, id, uptime,
-cat, head, tail, wc, ls, find, stat, file, md5sum, sha256sum,
-curl, wget, ping, dig, nslookup,
-grep, awk, sed, sort, uniq, tr, cut,
-bc, expr, df, free, ps
+cat, head, tail, wc, ls, stat, md5sum, sha256sum,
+grep, tr, cut, bc, expr, df, free, ps
 ```
 
-The allowlist limits *which* programs run, not what they read: several of the
-allowed commands (`cat`, `head`, `grep`, …) can disclose any file the pyeye
-process can access. Treat `e:exec`/`log:shell` as file-read primitives too.
+The allowlist leaves out programs that can start other programs, write files or
+open network connections: `awk`, `find`, `sed`, `sort`, `uniq`, `file`, `curl`,
+`wget`, `ping`, `dig` and `nslookup`.
 
-## SSRF Protection
+The allowlist does not limit what a program reads. `cat`, `head` and `grep` can
+print any file that the pyeye process can read.
 
-HTTP loading (`data_paths=["http://…"]`) and `log:ask` reject:
+## Downloads
 
-- `file://`, `ftp://`, and other non-HTTP schemes
-- Private IP ranges (10.x, 172.16-31.x, 192.168.x, 127.x)
-- Link-local addresses
+`log:ask` downloads a URL. `execute()` also downloads each `http://` or
+`https://` entry in `data_paths`, `rule_paths` and `query_paths`. The same checks
+apply to all of them:
 
-Response bodies are capped at 10 KB.
+- Only `http` and `https` URLs are downloaded.
+- pyeye resolves the host name and refuses the URL when any of its addresses is
+  not public. Loopback, private, link-local, shared and multicast addresses are
+  not public. An IPv6 address that contains such an IPv4 address is refused too.
+- pyeye connects to the address that it checked. It does not resolve the name a
+  second time.
+- Each redirect target goes through the same checks. A download follows at most
+  five redirects.
+- A document larger than 10 MiB raises `FetchError`. `log:ask` returns at most
+  the first 10,000 bytes.
 
-## Running on Untrusted Input
+A refused document raises `FetchError`. A refused `log:ask` does not match.
 
-If you need to process untrusted N3 files:
+pyeye ignores the proxy environment variables, because a proxy resolves the host
+name itself.
 
-1. **Disable system-access builtins**: pass a filtered `builtins` dict to
-   `execute()` that excludes `e:exec`, `log:shell`, `e:fileString`, `log:ask`.
-2. **Don't use HTTP loading**: only pass local file paths or strings.
-3. **Use a container**: run pyeye with no network access and minimal
-   filesystem access.
-4. **Set resource limits**: use `timeout_seconds`, `max_steps` and
-   `limit_answers` to bound runaway reasoning.
+## Rules that you do not trust
+
+1. Leave `allow_shell` off.
+2. Remove the builtins that read files and URLs. The `builtins` argument replaces
+   the default set, so a builtin that is not in the dict does not run.
+3. Pass only local paths or strings as input.
+4. Set `timeout_seconds`, `max_steps` and `limit_answers`.
+5. Run pyeye in a container with no network and few files.
 
 ```python
-from pyeye import execute, BUILTIN_REGISTRY
+from pyeye import BUILTIN_REGISTRY, execute
 
-UNSAFE = (
+UNSAFE = {
     "http://eulersharp.sourceforge.net/2003/03swap/log-rules#exec",
     "http://eulersharp.sourceforge.net/2003/03swap/log-rules#fileString",
     "http://www.w3.org/2000/10/swap/log#shell",
     "http://www.w3.org/2000/10/swap/log#ask",
-)
+}
 SAFE_BUILTINS = {k: v for k, v in BUILTIN_REGISTRY.items() if k not in UNSAFE}
 
 result = execute(
-    data_strings=[...],
-    rule_strings=[...],
+    data_strings=["@prefix : <http://example.org/> . :a :p :b ."],
+    rule_strings=["@prefix : <http://example.org/> . { ?X :p ?Y } => { ?Y :q ?X } ."],
     builtins=SAFE_BUILTINS,
     max_steps=10000,
 )
 ```
 
-## Reporting Vulnerabilities
+## Report a vulnerability
 
-If you find a security issue, please report it privately. Do not open a
-public issue.
+Report a security issue in private. Do not open a public issue.

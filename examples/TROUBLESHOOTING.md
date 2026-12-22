@@ -473,16 +473,16 @@ engine.store.match(predicate=pred)
 
 **Symptom:** Rule uses the custom predicate but builtin function is never invoked.
 
-**Root cause A:** The IRI in `builtins={}` doesn't exactly match the IRI in the N3 prefix declaration.
+**Root cause A:** The IRI in the `builtins` dict doesn't exactly match the IRI in the N3 prefix declaration.
 
 ```python
 # WRONG — prefix expands to different IRI
-builtins={"http://example.org/fn#myFn": fn}
+builtins={**BUILTIN_REGISTRY, "http://example.org/fn#myFn": fn}
 # But N3 uses @prefix fn: <http://example.org/func#>
 # → actually "http://example.org/func#myFn"
 
 # FIX — match exactly
-builtins={"http://example.org/func#myFn": fn}
+builtins={**BUILTIN_REGISTRY, "http://example.org/func#myFn": fn}
 ```
 
 **Root cause B:** Builtin is registered as a predicate but used as subject or object in N3.
@@ -499,7 +499,7 @@ When a rule produces no output:
 3. [ ] Are builtins checking the right input args (`args[:N]` not `args`)?
 4. [ ] Is `log:onNegativeSurface` using distinct blank nodes?
 5. [ ] Are numeric literals properly typed (`^^xsd:integer` not plain strings)?
-6. [ ] Is the predicate IRI in `builtins={}` an exact match?
+6. [ ] Is the predicate IRI in `builtins` an exact match?
 7. [ ] Add `explain=True` and read the proof tree
 8. [ ] Check the output for abbreviated vs full IRIs when parsing `result.triples`
 

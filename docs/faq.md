@@ -446,13 +446,15 @@ def my_fn(args: list[Term], engine) -> Term | list[Triple] | MultiResult | None:
     ...
 ```
 
-Register it when calling `execute()`:
+Register it when calling `execute()`. The dict replaces the default set, so spread `BUILTIN_REGISTRY` into it:
 
 ```python
+from pyeye import BUILTIN_REGISTRY, execute
+
 result = execute(
     data_strings=[data],
     rule_strings=[rules],
-    builtins={"http://example.org/fn#myFn": my_fn},
+    builtins={**BUILTIN_REGISTRY, "http://example.org/fn#myFn": my_fn},
 )
 ```
 
@@ -552,7 +554,7 @@ result = execute(
 )
 ```
 
-SSRF protection is active: URLs targeting private IP ranges, loopback addresses, and non-HTTP schemes are rejected.
+pyeye downloads only from public addresses and refuses documents larger than 10 MiB. See [Security](../SECURITY.md).
 
 ### What is DJITI?
 

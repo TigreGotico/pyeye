@@ -258,3 +258,51 @@ class TestCLIExplain:
         finally:
             os.unlink(data_file)
             os.unlink(rule_file)
+
+
+class TestCLIGoals:
+    """Goal terms of --query-goal and --not-entail-triple."""
+
+    @pytest.fixture
+    def data(self, tmp_path):
+        path = tmp_path / "data.ttl"
+        path.write_text('@prefix : <http://ex.org/> .\n'
+                        ':a :k :b ; :age 30 ; :name "Ana, B" ; :nick "Aninha"@pt .\n'
+                        ':c :k :c .\n')
+        return str(path)
+
+    def _goal(self, data, goal):
+        r = run_cli("--n3", data, "--query-goal", goal)
+        assert r.returncode == 0, r.stderr
+        return [l for l in r.stdout.splitlines() if l and not l.startswith("@prefix")]
+
+    def test_repeated_variable_is_one_variable(self, data):
+        answers = self._goal(data, "?W,http://ex.org/k,?W")
+        assert len(answers) == 1
+        assert answers[0].count("http://ex.org/c") == 2
+
+    @pytest.mark.parametrize("literal,predicate", [
+        ("30", "age"),
+        ('"Ana, B"', "name"),
+        ('"Aninha"@pt', "nick"),
+        ('"30"^^<http://www.w3.org/2001/XMLSchema#integer>', "age"),
+    ])
+    def test_literal_object(self, data, literal, predicate):
+        answers = self._goal(data, f"?W,http://ex.org/{predicate},{literal}")
+        assert len(answers) == 1 and "http://ex.org/a" in answers[0]
+        r = run_cli("--n3", data, "--not-entail-triple",
+                    f"http://ex.org/a,http://ex.org/{predicate},{literal}")
+        assert "not-entail check failed" in r.stderr
+
+    def test_iri_in_angle_brackets(self, data):
+        assert len(self._goal(data, "<http://ex.org/a>,<http://ex.org/k>,?X")) == 1
+
+    def test_bad_literal_is_an_error(self, data):
+        r = run_cli("--n3", data, "--query-goal", '?W,http://ex.org/name,"Ana')
+        assert r.returncode == 1
+        assert "Unterminated string" in r.stderr
+
+    def test_not_entail_with_pass_counts_only_new_triples(self, data):
+        r = run_cli("--n3", data, "--pass", "--not-entail")
+        assert "not-entail check failed" not in r.stderr
+        assert "http://ex.org/k" in r.stdout

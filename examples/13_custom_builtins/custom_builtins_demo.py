@@ -11,7 +11,7 @@ Concepts:
   - args[:-1] are the inputs (from the subject: scalar or list expansion)
   - Return a Term on success (engine binds it to the output variable)
   - Return None on failure (pattern does not match)
-  - builtins={"<iri>": my_fn} in execute()
+  - builtins={**BUILTIN_REGISTRY, "<iri>": my_fn} in execute()
 
 Pattern for function-style builtins:
     ?S my:predicate ?Result
@@ -25,7 +25,7 @@ Pattern for filter-style builtins (no output variable):
     → return Literal("true") to pass, None to fail
 """
 
-from pyeye import execute
+from pyeye import BUILTIN_REGISTRY, execute
 from pyeye.term import Literal, Variable, Term, NamedNode
 
 # ---------------------------------------------------------------------------
@@ -93,6 +93,8 @@ CUSTOM_BUILTINS = {
     "http://example.org/builtins#rot13":        rot13_builtin,
     "http://example.org/builtins#wordCount":    word_count,
 }
+# The builtins argument replaces the default set, so include that set.
+BUILTINS = {**BUILTIN_REGISTRY, **CUSTOM_BUILTINS}
 
 # Example 1: Palindrome detection
 print("=== Palindrome Detection ===")
@@ -120,7 +122,7 @@ rules = """
 result = execute(
     data_strings=[data],
     rule_strings=[rules],
-    builtins=CUSTOM_BUILTINS,
+    builtins=BUILTINS,
 )
 print(result.triples)
 
@@ -149,7 +151,7 @@ rules2 = """
 result2 = execute(
     data_strings=[data2],
     rule_strings=[rules2],
-    builtins=CUSTOM_BUILTINS,
+    builtins=BUILTINS,
 )
 print(result2.triples)
 
@@ -185,6 +187,6 @@ rules3 = """
 result3 = execute(
     data_strings=[data3],
     rule_strings=[rules3],
-    builtins=CUSTOM_BUILTINS,
+    builtins=BUILTINS,
 )
 print(result3.triples)

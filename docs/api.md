@@ -52,6 +52,7 @@ result = execute(
     explain_format="n3",
     proof=False,
     source_urls=None,
+    allow_shell=False,
 )
 ```
 
@@ -64,7 +65,7 @@ result = execute(
 | `rule_paths` | `list[str] \| None` | `None` | Paths to N3 rule files (may also contain data triples). |
 | `rule_strings` | `list[str] \| None` | `None` | Inline N3 rule strings. |
 | `query_paths` | `list[str] \| None` | `None` | Paths to N3 query files (EYE `--query` style). Their rules become query rules: the output is exactly the instantiated rule heads, not the closure. |
-| `builtins` | `dict[str, Builtin] \| None` | `None` | Custom builtins merged with the default registry. Keys are full IRIs. |
+| `builtins` | `dict[str, Builtin] \| None` | `None` | Builtins to use, keyed by full IRI. The dict replaces the default registry. To extend the registry, pass `{**BUILTIN_REGISTRY, iri: fn}`. |
 | `explain` | `bool` | `False` | If `True`, collect proof trees for each derived triple. |
 | `max_steps` | `int` | `-1` | Hard cap on forward-chaining rule firings. `-1` means unlimited. |
 | `limit_answers` | `int` | `-1` | Stop after this many new derivations. `-1` means unlimited. |
@@ -84,6 +85,7 @@ result = execute(
 | `explain_format` | `"n3" \| "dot" \| "html"` | `"n3"` | Format for proof traces when `explain=True`. `"n3"` returns raw proof objects; `"dot"` returns a Graphviz DOT string; `"html"` returns a collapsible HTML page. |
 | `proof` | `bool` | `False` | Emit an EYE-compatible proof trace (SWAP `reason:` vocabulary) as `Result.triples` instead of the closure. |
 | `source_urls` | `dict[str, str] \| None` | `None` | Map local paths to the source URLs cited in proof output (`proof=True`). |
+| `allow_shell` | `bool` | `False` | Permit `e:exec` and `log:shell` to run allowlisted commands. When off, such a rule raises `ShellDisabledError`. See [Security](../SECURITY.md). |
 
 ### Return value: `Result`
 
@@ -110,7 +112,7 @@ A string containing the N3 serialization of the output triples. What "output" me
 ```python
 {
     "steps": 42,               # number of rule firings
-    "derived": 12,             # number of new triples added
+    "derived": 12,             # number of new triples (or query answers), without the input
     "time_ms": 3.7,            # wall-clock time in milliseconds
     "not_entail_failed": False # True if not_entail triple WAS derived (check failed)
 }
@@ -226,7 +228,7 @@ result = execute(
         @prefix fn: <http://example.org/fn#> .
         { ?I :val ?V . ?V fn:upper ?U } => { ?I :upper ?U } .
     """],
-    builtins={"http://example.org/fn#upper": my_fn},
+    builtins={**BUILTIN_REGISTRY, "http://example.org/fn#upper": my_fn},
 )
 ```
 
@@ -248,6 +250,7 @@ engine = Engine(
     djiti_debug=False,
     explain=False,
     timeout_seconds=30.0,
+    allow_shell=False,
 )
 ```
 
@@ -255,12 +258,13 @@ engine = Engine(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `builtins` | `dict[str, Builtin] \| None` | `None` | Custom builtins merged into the default registry |
+| `builtins` | `dict[str, Builtin] \| None` | `None` | Builtins to use; replaces the default registry |
 | `max_steps` | `int` | `-1` | Step cap (-1 = unlimited) |
 | `limit_answers` | `int` | `-1` | Answer cap (-1 = unlimited) |
 | `djiti_debug` | `bool` | `False` | Log DJITI ordering decisions |
 | `explain` | `bool` | `False` | Collect proof trees |
 | `timeout_seconds` | `float \| None` | `30.0` | Wall-clock timeout; `None` to disable |
+| `allow_shell` | `bool` | `False` | Permit `e:exec` and `log:shell` |
 
 ### Methods
 
@@ -281,7 +285,7 @@ engine.add_triple(Triple(
 Add a forward or backward rule.
 
 ```python
-doc = parse_n3("{ ?X :p ?Y } => { ?Y :q ?X } .")
+doc = parse_n3("@prefix : <http://ex.org/> . { ?X :p ?Y } => { ?Y :q ?X } .")
 for rule in doc.rules:
     engine.add_rule(rule)
 ```
@@ -694,7 +698,7 @@ print(len(doc.rules))    # 1
 print(doc.prefixes)      # {'': 'http://example.org/'}
 ```
 
-`ParseError` is raised on invalid N3 syntax.
+`ParseError` is raised on invalid N3 syntax, on an undeclared prefix and on an RDF list that contains itself. A syntax message ends with the source and the line number, for example `at rules.n3:12`.
 
 ### `parse_rules()` — rules only
 

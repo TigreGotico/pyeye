@@ -31,6 +31,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from pyeye.builtins import ShellDisabledError
 from pyeye.term import (
     NamedNode, Literal, Variable, Existential, Formula, Triple, Term,
     ListTerm, TripleTerm, FormulaTerm, Binding,
@@ -365,6 +366,8 @@ class ProofBuilder:
             try:
                 solutions = self.engine._match_patterns_sequential(
                     [atom], dict(b))
+            except ShellDisabledError:
+                raise
             except Exception:
                 return
             for nb in solutions:
@@ -410,6 +413,8 @@ class ProofBuilder:
                 try:
                     solutions = self.engine._match_patterns_sequential(
                         [atom], dict(b))
+                except ShellDisabledError:
+                    raise
                 except Exception:
                     return
                 for nb in solutions:

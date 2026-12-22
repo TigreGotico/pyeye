@@ -295,7 +295,7 @@ class TestUnicodeNames:
 
     def test_unicode_local_name(self):
         """ex:chañaral should parse correctly."""
-        text = '@prefix ex: <http://ex.org/> .\nex:chañaral :label "Chañaral" .'
+        text = '@prefix ex: <http://ex.org/> .\nex:chañaral ex:label "Chañaral" .'
         doc = parse_n3(text)
         assert len(doc.triples) == 1
         t = doc.triples[0]
@@ -343,13 +343,13 @@ class TestSPARQLStylePrefix:
 
     def test_sparql_prefix_with_dot(self):
         """PREFIX ex: <url> . should work."""
-        text = 'PREFIX ex: <http://ex.org/> .\nex:a :p :b .'
+        text = 'PREFIX ex: <http://ex.org/> .\nex:a ex:p ex:b .'
         doc = parse_n3(text)
         assert len(doc.triples) == 1
 
     def test_sparql_prefix_without_dot(self):
         """PREFIX ex: <url> without trailing dot should work."""
-        text = 'PREFIX ex: <http://ex.org/>\nex:a :p :b .'
+        text = 'PREFIX ex: <http://ex.org/>\nex:a ex:p ex:b .'
         doc = parse_n3(text)
         assert len(doc.triples) == 1
         assert doc.triples[0].subject == NN("http://ex.org/a")
