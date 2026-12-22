@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from pyeye.engine import Engine
@@ -160,3 +162,40 @@ class TestIncrementalReasoning:
         assert "http://x/q" in preds
         assert "http://x/r" in preds
         assert "http://x/s" in preds
+
+
+def _transitive_engine(**options) -> Engine:
+    engine = Engine(**options)
+    x, y, z = V("X"), V("Y"), V("Z")
+    p = NN("http://x/p")
+    engine.add_rule(Rule(body=F((T(x, p, y), T(y, p, z))), head=F((T(x, NN("http://x/g"), z),))))
+    return engine
+
+
+A_B = T(NN("http://x/a"), NN("http://x/p"), NN("http://x/b"))
+B_C = T(NN("http://x/b"), NN("http://x/p"), NN("http://x/c"))
+A_G_C = T(NN("http://x/a"), NN("http://x/g"), NN("http://x/c"))
+
+
+@pytest.mark.parametrize("first, second", [(A_B, B_C), (B_C, A_B)])
+def test_a_new_fact_matches_each_premise_with_the_same_predicate(first, second):
+    engine = _transitive_engine()
+    engine.add_triple(first)
+    engine.run()
+    engine.add_triple(second)
+    assert engine.derived_triples == [A_G_C]
+
+
+def test_the_engine_works_after_the_time_limit_of_a_run_has_passed(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr("pyeye.engine._time", SimpleNamespace(monotonic=lambda: clock.now))
+    engine = _transitive_engine(timeout_seconds=10)
+    engine.add_triple(A_B)
+    engine.run()
+    clock.now = 100.0
+    engine.add_triple(B_C)
+    assert engine.derived_triples == [A_G_C]
+    clock.now = 200.0
+    assert len(engine.backward_chain(T(NN("http://x/a"), NN("http://x/p"), V("O")))) == 1
+    clock.now = 300.0
+    assert engine.collect_answers() == []

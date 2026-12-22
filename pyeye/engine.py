@@ -267,6 +267,7 @@ class Engine:
                 and isinstance(triple.object, NamedNode)):
             self._tabled_predicates.add(triple.object.value)
         if new and self._rules:
+            self._start_clock()
             self._incremental_derive(triple)
         return new
 
@@ -313,7 +314,6 @@ class Engine:
                                             tree = self._build_proof_tree(rule, binding, ht)
                                             self._proof_trees.append(tree)
                                             self._proof_index[ht] = tree
-                        break
 
     def snapshot_initial(self) -> None:
         """Record the current store size as the baseline (input facts)."""
@@ -1117,6 +1117,7 @@ class Engine:
         Returns one binding dict per solution, keyed by the query variable's
         ``id`` (``execute()`` re-keys these by variable name for its callers).
         """
+        self._start_clock()
         raw = self._solve([query], {})
 
         # Resolve Variable chains in results
@@ -1746,6 +1747,7 @@ class Engine:
         whether the triple already exists in the store (EYE outputs the matched
         conclusions, not only newly-derived facts).
         """
+        self._start_clock()
         for rule in self._rules:
             if not getattr(rule, "is_query", False):
                 continue
