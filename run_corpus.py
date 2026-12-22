@@ -59,7 +59,7 @@ def main() -> None:
         counts = report[kind]["counts"]
         print(f"{kind}: {counts.get('PASS', 0)} of {report[kind]['total']} pass, "
               + ", ".join(f"{counts.get(s, 0)} {s}"
-                          for s in ("FAIL", "ERROR", "TIMEOUT")))
+                          for s in ("FAIL", "ERROR", "TIMEOUT", "HANG")))
     print(f"skipped: {len(skipped)}")
     if args.results:
         Path(args.results).write_text(

@@ -12,8 +12,9 @@ when every expected fact is present in pyeye's output.  Extra facts in the
 output do not fail it, except when the reference answer is empty.  If either
 side fails to parse, comparison falls back to canonical triple-lines.
 
-A TIMEOUT depends on the speed of the machine, so it is an xfail, not a
-failure.  ``run_corpus.py`` counts timeouts separately.
+A TIMEOUT is reported by the engine and depends on the speed of the machine, so
+it is an xfail.  A HANG means that the worker did not stop, so the engine missed
+its own time limit; it always fails.  ``run_corpus.py`` counts both.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ sys.path.insert(0, str(ROOT))
 from tests.eye_scenarios import discover_scenarios, Scenario  # noqa: E402
 
 PER_SCENARIO_TIMEOUT = 15.0
+# Time for start-up, parsing and the comparison, which have no limit of their own.
+WORKER_SLACK = 165.0
 
 _ALL = discover_scenarios()
 _RUNNABLE = [s for s in _ALL if s.skip_reason is None and s.answer is not None
@@ -85,6 +88,8 @@ def run_scenario(sc: Scenario,
                  timeout: float = PER_SCENARIO_TIMEOUT) -> tuple[str, str]:
     """Run a scenario in a subprocess. Return (status, detail).
 
+    The status is PASS, FAIL, ERROR, TIMEOUT or HANG.
+
     A subprocess keeps a hang or an interpreter crash inside one scenario.
     """
     config = json.dumps({
@@ -104,10 +109,10 @@ def run_scenario(sc: Scenario,
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "tests.corpus_worker"], input=config,
-            cwd=ROOT, capture_output=True, text=True, timeout=2 * timeout + 30,
+            cwd=ROOT, capture_output=True, text=True, timeout=timeout + WORKER_SLACK,
         )
     except subprocess.TimeoutExpired:
-        return "TIMEOUT", "the worker did not stop"
+        return "HANG", "the worker did not stop"
     if proc.returncode != 0:
         return "ERROR", f"worker exit {proc.returncode}: {proc.stderr[-200:]}"
     status, detail = json.loads(proc.stdout.splitlines()[-1])
@@ -122,12 +127,33 @@ def test_scenarios_come_from_this_repository():
             assert path is None or ROOT in path.parents
 
 
+def test_a_worker_that_does_not_stop_is_always_a_failure(monkeypatch):
+    def hang(*args, timeout, **kwargs):
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(subprocess, "run", hang)
+    listed = next(sc for sc in _RUNNABLE if sc.name in XFAIL)
+    other = next(sc for sc in _RUNNABLE if sc.name not in XFAIL)
+    for test, sc in [(test_eye_scenario, listed), (test_eye_scenario, other),
+                     (test_eye_scenario_proof_output, _PROOF[0])]:
+        with pytest.raises(AssertionError, match="did not stop"):
+            test(sc)
+
+
+def test_a_timeout_that_the_engine_reports_is_expected(monkeypatch):
+    monkeypatch.setitem(globals(), "run_scenario",
+                        lambda sc: ("TIMEOUT", "exceeded 15s"))
+    other = next(sc for sc in _RUNNABLE if sc.name not in XFAIL)
+    with pytest.raises(pytest.xfail.Exception, match="exceeded"):
+        test_eye_scenario(other)
+
+
 @pytest.mark.parametrize("sc", _RUNNABLE, ids=[s.name for s in _RUNNABLE])
 def test_eye_scenario(sc: Scenario):
     status, detail = run_scenario(sc)
     if status == "TIMEOUT":
         pytest.xfail(detail)
-    if status != "PASS" and sc.name in XFAIL:
+    if status not in ("PASS", "HANG") and sc.name in XFAIL:
         pytest.xfail(f"{XFAIL[sc.name]} — {status}: {detail}")
     assert status == "PASS", f"{sc.name}: {status} — {detail}"
 
@@ -135,8 +161,9 @@ def test_eye_scenario(sc: Scenario):
 @pytest.mark.parametrize("sc", _PROOF, ids=[s.name for s in _PROOF])
 def test_eye_scenario_proof_output(sc: Scenario):
     # The proof serializer does not cover every proof shape, so a mismatch
-    # here is an xfail and never a failure.
+    # here is an xfail.
     status, detail = run_scenario(sc)
+    assert status != "HANG", f"{sc.name}: {detail}"
     if status != "PASS":
         pytest.xfail(f"proof-format output: {status} — {detail}")
 

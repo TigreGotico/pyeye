@@ -63,6 +63,8 @@ An **IRI** (Internationalized Resource Identifier) is a global name. In N3 synta
 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>
 ```
 
+An IRI that contains one of ``{ } | ^ \ ` "`` raises `ParseError`. Known limit: an IRI that contains a space is accepted, although N3 forbids it.
+
 With a `@prefix` declaration, `prefix:localname` expands to the full IRI:
 
 ```n3

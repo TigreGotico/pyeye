@@ -293,7 +293,8 @@ The runner counts plain-answer scenarios and proof-trace scenarios separately.
 Some scenarios of both kinds fail or reach the time limit. `run_corpus.py` prints
 the status of each one. In the test suite, a plain-answer scenario that gives a
 wrong answer must be in the `XFAIL` table of `tests/test_eye_corpus.py`. A
-timeout or a proof mismatch is an expected failure.
+timeout that the engine reports or a proof mismatch is an expected failure. A
+worker that does not stop is always a failure.
 
 pyeye is an AI-assisted port: the code is written by [Claude](https://claude.ai)
 (Anthropic) under human direction, against the EYE and eyeling source.

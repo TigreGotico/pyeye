@@ -25,6 +25,7 @@ import ast as _ast
 import urllib.parse as _urllib_parse
 import shlex as _shlex
 import sys as _sys
+import threading as _threading
 from fractions import Fraction as _Fraction
 from typing import Protocol
 
@@ -1358,11 +1359,12 @@ class ShellDisabledError(RuntimeError):
 
 
 # Programs that only print to stdout. A program that can start another program
-# (awk, find, sed, sort, file), write a file (uniq) or open a network
-# connection (curl, wget, ping, dig) must not be in this set.
+# (awk, find, sed, sort, file), write a file (uniq), change the system (date,
+# hostname) or open a network connection (curl, wget, ping, dig) must not be in
+# this set.
 _SAFE_COMMANDS: frozenset[str] = frozenset({
     # Information
-    "echo", "date", "uname", "whoami", "hostname", "id", "uptime",
+    "echo", "uname", "whoami", "id", "uptime",
     # File operations (read-only)
     "cat", "head", "tail", "wc", "ls", "stat", "md5sum", "sha256sum",
     # Text processing
@@ -1374,10 +1376,15 @@ _SAFE_COMMANDS: frozenset[str] = frozenset({
 })
 
 
+_COMMAND_SECONDS = 30.0
+_COMMAND_MAX_BYTES = 1024 * 1024
+
+
 def _run_command(cmd_str: str, engine: EngineProto) -> tuple[int, str]:
     """Run an allowlisted command without a shell. Return (exit code, stdout).
 
-    A refused or failed command gives ``(-1, "")``. The command must be a bare
+    A command that is refused, passes the time limit or prints more than the
+    size limit gives ``(-1, "")``. The command must be a bare
     name: a path such as ``/tmp/x/cat`` could name any program.
     """
     if engine is None or not engine.allow_shell:
@@ -1393,13 +1400,27 @@ def _run_command(cmd_str: str, engine: EngineProto) -> tuple[int, str]:
     if not parts or parts[0] not in _SAFE_COMMANDS:
         return -1, ""
     try:
-        result = _subprocess.run(
-            parts, shell=False, stdin=_subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=30,
-        )
-    except (OSError, ValueError, _subprocess.SubprocessError):
+        proc = _subprocess.Popen(parts, stdin=_subprocess.DEVNULL,
+                                 stdout=_subprocess.PIPE,
+                                 stderr=_subprocess.DEVNULL)
+    except (OSError, ValueError):
         return -1, ""
-    return result.returncode, result.stdout
+    stopped = _threading.Event()
+
+    def stop() -> None:
+        stopped.set()
+        proc.kill()
+
+    timer = _threading.Timer(_COMMAND_SECONDS, stop)
+    timer.start()
+    with proc:
+        output = proc.stdout.read(_COMMAND_MAX_BYTES + 1)
+        if len(output) > _COMMAND_MAX_BYTES:
+            stop()
+    timer.cancel()
+    if stopped.is_set():
+        return -1, ""
+    return proc.returncode, output.decode("utf-8", errors="replace")
 
 
 def e_exec(args: list[Term], engine: EngineProto) -> Term | None:

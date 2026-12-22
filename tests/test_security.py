@@ -5,15 +5,17 @@ from __future__ import annotations
 import http.server
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from pyeye import BUILTIN_REGISTRY, FetchError, ShellDisabledError, execute
-from pyeye import net
+from pyeye import builtins, net
 from pyeye.builtins import e_exec, e_shell, log_ask
 from pyeye.engine import Engine
 from pyeye.term import Literal, NamedNode
@@ -35,7 +37,7 @@ def _touch_rule(predicate: str, command: str) -> str:
 @pytest.mark.parametrize("mode", [{}, {"proof": True, "pass_mode": True}])
 def test_commands_are_off_by_default(predicate, mode, monkeypatch):
     started = []
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append(a))
     with pytest.raises(ShellDisabledError, match="allow_shell=True"):
         execute(rule_strings=[_touch_rule(predicate, "echo hi")], **mode)
     assert started == []
@@ -81,8 +83,8 @@ def test_allowlist_has_no_way_to_start_a_program_or_write(command, tmp_path):
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("command", ["curl", "wget", "ping", "dig", "nslookup"])
-def test_allowlist_has_no_network_program(command):
+@pytest.mark.parametrize("command", ["curl", "wget", "ping", "dig", "nslookup", "date", "hostname"])
+def test_allowlist_has_no_network_or_system_program(command):
     assert e_exec([Literal(f"{command} --version")], Engine(allow_shell=True)).value == "-1"
 
 
@@ -105,12 +107,20 @@ def test_no_shell_interprets_the_command(tmp_path):
 
 
 def test_a_command_has_a_time_limit(monkeypatch):
-    def run(parts, *, shell, timeout, **kwargs):
-        assert not shell and timeout == 30
-        raise subprocess.TimeoutExpired(parts, timeout)
-
-    monkeypatch.setattr(subprocess, "run", run)
+    assert builtins._COMMAND_SECONDS == 30
+    monkeypatch.setattr(builtins, "_COMMAND_SECONDS", 0.5)
+    start = time.monotonic()
     assert e_exec([Literal("tail -f /dev/null")], Engine(allow_shell=True)).value == "-1"
+    assert time.monotonic() - start < 10
+
+
+def test_command_output_is_capped():
+    assert builtins._COMMAND_MAX_BYTES == 1024 * 1024
+    engine = Engine(allow_shell=True)
+    assert e_shell([Literal("head -c 1048576 /dev/zero")], engine).value == "\0" * 1048576
+    for command in ("head -c 1048577 /dev/zero", "cat /dev/zero"):
+        assert e_shell([Literal(command)], engine).value == ""
+        assert e_exec([Literal(command)], engine).value == "-1"
 
 
 # --------------------------------------------------------------------------- #
@@ -247,6 +257,7 @@ def test_other_schemes_are_refused(url):
     "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254",
     "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "fe80::1%eth0", "fc00::1",
     "::ffff:127.0.0.1", "2002:7f00:1::", "64:ff9b::7f00:1",
+    "::127.0.0.1", "::8.8.8.8", "fec0::1", "64:ff9b:1::1", "2001:db8::1", "ff02::1",
 ])
 def test_non_public_addresses(address):
     assert not net._is_public(address)
@@ -298,9 +309,149 @@ def test_document_download_is_capped(server, fake_dns, monkeypatch, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_document_cap_default():
+def test_download_defaults():
+    assert net.fetch.__kwdefaults__["timeout"] == 30
     assert net.fetch.__kwdefaults__["max_bytes"] == 10 * 1024 * 1024
 
 
 def test_log_ask_body_is_cut(server, fake_dns):
     assert log_ask([Literal("http://public.test/big")], None).value == "#" * 10_000
+
+
+# --------------------------------------------------------------------------- #
+# Incomplete, slow and encrypted responses
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def raw_server(monkeypatch):
+    """Return a function that serves a list of byte strings on public.test."""
+    listeners = []
+    monkeypatch.setattr(net, "_checked_addresses", lambda *a: ["8.8.8.8"])
+
+    def serve(parts, *, delay=0.0, context=None):
+        listener = socket.create_server(("127.0.0.1", 0))
+        listeners.append(listener)
+
+        def run():
+            try:
+                conn, _ = listener.accept()
+                with conn if context is None else context.wrap_socket(
+                        conn, server_side=True) as conn:
+                    conn.recv(65536)
+                    for part in parts:
+                        conn.sendall(part)
+                        time.sleep(delay)
+            except OSError:
+                pass   # the client closed the connection first
+
+        threading.Thread(target=run, daemon=True).start()
+        connect = socket.socket.connect
+
+        def create_connection(address, timeout):
+            sock = socket.socket()
+            sock.settimeout(timeout)
+            connect(sock, listener.getsockname())
+            return sock
+
+        monkeypatch.setattr(net.socket, "create_connection", create_connection)
+
+    yield serve
+    for listener in listeners:
+        listener.close()
+
+
+FACTS = b"<urn:a> <urn:p> <urn:b> .\n<urn:c> <urn:p> <urn:d> .\n"
+OK = b"HTTP/1.1 200 OK\r\n"
+CHUNKED = OK + b"Transfer-Encoding: chunked\r\n\r\n"
+
+
+@pytest.mark.parametrize("response", [
+    OK + b"Content-Length: 52\r\n\r\n" + FACTS[:26],
+    OK + b"Content-Length: 52\r\n\r\n",
+    OK + b"Content-Length: x\r\n\r\n" + FACTS[:26],
+    CHUNKED + b"1a\r\n" + FACTS[:26] + b"\r\n",
+    CHUNKED + b"34\r\n" + FACTS[:26],
+    CHUNKED,
+    OK + b"Content-Len",
+    OK,
+], ids=["body", "no-body", "bad-length", "between-chunks", "in-chunk",
+        "no-chunk", "in-header", "after-status"])
+def test_an_incomplete_response_is_an_error_and_is_not_cached(
+        raw_server, tmp_path, response):
+    raw_server([response])
+    with pytest.raises(FetchError):
+        execute(data_paths=["http://public.test/"], cache_dir=str(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("response", [
+    OK + b"Content-Length: 52\r\n\r\n" + FACTS,
+    CHUNKED + b"1a\r\n" + FACTS[:26] + b"\r\n1a\r\n" + FACTS[26:] + b"\r\n0\r\n\r\n",
+    OK + b"\r\n" + FACTS,
+], ids=["length", "chunked", "until-close"])
+def test_a_complete_response_is_read_in_full(raw_server, response):
+    assert len(FACTS) == 52
+    raw_server([response])
+    assert net.fetch("http://public.test/") == FACTS
+
+
+@pytest.mark.parametrize("parts", [
+    # Each response is complete after about 6 seconds.
+    [bytes([b]) for b in OK + b"X-Slow: " + b"x" * 11 + b"\r\n\r\n"],
+    [b"HTTP/1.1 100 Continue\r\n\r\n"] * 40 + [OK + b"\r\n"],
+    [OK + b"Content-Length: 40\r\n\r\n"] + [b"#"] * 40,
+], ids=["header", "continue", "body"])
+def test_one_deadline_covers_headers_and_body(raw_server, parts):
+    raw_server(parts, delay=0.15)
+    start = time.monotonic()
+    with pytest.raises(FetchError, match="time limit|timed out"):
+        net.fetch("http://public.test/", timeout=1)
+    assert time.monotonic() - start < 4
+
+
+def test_the_deadline_covers_redirects(raw_server, monkeypatch):
+    deadlines = []
+
+    def refuse(addresses, port, deadline):
+        deadlines.append(deadline)
+        if len(deadlines) == 2:
+            raise FetchError("stop")
+        return connect(addresses, port, deadline)
+
+    raw_server([OK.replace(b"200 OK", b"302 Found") + b"Location: /next\r\n\r\n"])
+    connect = net._connect
+    monkeypatch.setattr(net, "_connect", refuse)
+    with pytest.raises(FetchError, match="stop"):
+        net.fetch("http://public.test/")
+    assert deadlines[0] == deadlines[1]
+
+
+TLS = Path(__file__).parent / "tls"
+
+
+@pytest.fixture
+def tls_context():
+    """A server context with a self-signed certificate for public.test."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(TLS / "cert.pem", TLS / "key.pem")
+    return context
+
+
+def test_https_accepts_a_trusted_certificate(raw_server, tls_context, monkeypatch):
+    monkeypatch.setenv("SSL_CERT_FILE", str(TLS / "cert.pem"))
+    raw_server([OK + b"Content-Length: 52\r\n\r\n" + FACTS], context=tls_context)
+    assert net.fetch("https://public.test/") == FACTS
+
+
+def test_https_refuses_an_untrusted_certificate(raw_server, tls_context):
+    raw_server([OK + b"Content-Length: 52\r\n\r\n" + FACTS], context=tls_context)
+    with pytest.raises(FetchError, match="CERTIFICATE_VERIFY_FAILED"):
+        net.fetch("https://public.test/")
+
+
+def test_https_refuses_a_certificate_for_another_host(
+        raw_server, tls_context, monkeypatch):
+    monkeypatch.setenv("SSL_CERT_FILE", str(TLS / "cert.pem"))
+    raw_server([OK + b"Content-Length: 52\r\n\r\n" + FACTS], context=tls_context)
+    with pytest.raises(FetchError, match="Hostname mismatch"):
+        net.fetch("https://other.test/")

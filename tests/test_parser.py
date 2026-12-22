@@ -448,3 +448,9 @@ class TestCyclicLists:
             "_:c rdf:first _:b ; rdf:rest () . _:b rdf:first 1 ; rdf:rest () .")
         outer = [t.object for t in doc.triples if t.predicate.value.endswith("list")][0]
         assert [i.items[0].value for i in outer.items] == ["1", "1"]
+
+
+@pytest.mark.parametrize("load", [load_data_string, parse_n3])
+def test_forbidden_iri_character_in_data(load):
+    with pytest.raises(ParseError, match="Forbidden character '{'"):
+        load("<http://ex.org/x y{> <urn:p> <urn:o> .")

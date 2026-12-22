@@ -31,21 +31,24 @@ To permit commands, pass `allow_shell=True` to `execute()` or `Engine()`, or
 
 With the switch on, these limits apply:
 
-- The command runs without a shell, for at most 30 seconds.
+- The command runs without a shell.
+- A command that runs longer than 30 seconds or prints more than 1 MiB is
+  stopped. It gives the same result as a refused program.
 - The program must be on the allowlist below. Another program does not start:
   `e:exec` returns `-1` and `log:shell` returns an empty string.
 - The program must be a bare name, which the system finds through `PATH`. A path
   such as `/tmp/x/cat` is refused.
 
 ```
-echo, date, uname, whoami, hostname, id, uptime,
+echo, uname, whoami, id, uptime,
 cat, head, tail, wc, ls, stat, md5sum, sha256sum,
 grep, tr, cut, bc, expr, df, free, ps
 ```
 
-The allowlist leaves out programs that can start other programs, write files or
-open network connections: `awk`, `find`, `sed`, `sort`, `uniq`, `file`, `curl`,
-`wget`, `ping`, `dig` and `nslookup`.
+The allowlist leaves out programs that can start other programs, write files,
+change the system or open network connections: `awk`, `find`, `sed`, `sort`,
+`file`, `uniq`, `date`, `hostname`, `curl`, `wget`, `ping`, `dig` and
+`nslookup`.
 
 The allowlist does not limit what a program reads. `cat`, `head` and `grep` can
 print any file that the pyeye process can read.
@@ -59,15 +62,23 @@ apply to all of them:
 - Only `http` and `https` URLs are downloaded.
 - pyeye resolves the host name and refuses the URL when any of its addresses is
   not public. Loopback, private, link-local, shared and multicast addresses are
-  not public. An IPv6 address that contains such an IPv4 address is refused too.
+  not public. An IPv6 address must be a global unicast address, or contain a
+  public IPv4 address in the mapped, 6to4 or NAT64 form.
 - pyeye connects to the address that it checked. It does not resolve the name a
   second time.
 - Each redirect target goes through the same checks. A download follows at most
   five redirects.
+- For `https`, the certificate must be valid and must name the host.
+- One time limit of 30 seconds covers the whole download: connection, headers,
+  body and redirects. The name lookup has the time limit of the system resolver.
+- A body that ends before its declared length, or in the middle of a chunked
+  body, raises `FetchError`. pyeye cannot detect a cut body when the server
+  declares no length.
 - A document larger than 10 MiB raises `FetchError`. `log:ask` returns at most
   the first 10,000 bytes.
 
-A refused document raises `FetchError`. A refused `log:ask` does not match.
+A refused or failed document raises `FetchError`, and `cache_dir` does not keep
+it. A refused or failed `log:ask` does not match.
 
 pyeye ignores the proxy environment variables, because a proxy resolves the host
 name itself.

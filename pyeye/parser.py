@@ -1319,6 +1319,7 @@ class Parser:
 
 def _to_term(obj) -> Term:
     if isinstance(obj, URIRef):
+        _validate_iri(f"<{obj}>", "the data")
         return NamedNode(str(obj))
     if isinstance(obj, RDFLiteral):
         return Literal(
