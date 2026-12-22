@@ -558,6 +558,8 @@ class Engine:
             new_results: list[Binding] = []
 
             for b in results:
+                # A join can hold millions of bindings, so one check for each pattern is too few.
+                self._check_timeout()
                 resolved = apply_binding_to_triple(pattern, b)
 
                 # Negative surface (NAF)

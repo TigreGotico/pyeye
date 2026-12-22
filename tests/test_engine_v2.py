@@ -1,5 +1,10 @@
 """Tests for v2 engine: copy_rule, unified resolution, tabling."""
 
+import itertools
+from types import SimpleNamespace
+
+import pytest
+
 from pyeye.term import (
     Variable, NamedNode, Literal, Existential, ListTerm, Formula, Triple,
     Binding, _next_var_id,
@@ -216,3 +221,17 @@ class TestPremiseBlankNodes:
         )
         out = _premise_existentials_to_vars(rule)
         assert out.head.triples[0].object == b
+
+
+def test_timeout_is_checked_inside_one_join(monkeypatch):
+    """The third pattern joins 400 bindings; the clock passes the limit inside that join."""
+    p = NamedNode("http://x/p")
+    engine = Engine()
+    for i in range(20):
+        engine.add_triple(Triple(NamedNode(f"http://x/s{i}"), p, NamedNode(f"http://x/o{i}")))
+    patterns = [Triple(Variable(f"S{i}"), p, Variable(f"O{i}")) for i in range(3)]
+    ticks = itertools.count()
+    monkeypatch.setattr("pyeye.engine._time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    engine._deadline = 100
+    with pytest.raises(ReasoningTimeoutError):
+        engine._match_patterns_sequential(patterns, {})
