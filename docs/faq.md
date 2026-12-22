@@ -439,6 +439,9 @@ except ReasoningTimeoutError as e:
 Yes. A builtin is a Python callable with this signature:
 
 ```python
+from pyeye.builtins import MultiResult
+from pyeye.term import Term, Triple
+
 def my_fn(args: list[Term], engine) -> Term | list[Triple] | MultiResult | None:
     ...
 ```

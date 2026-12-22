@@ -66,7 +66,7 @@ print(result.triples)
 # :alice :grandparent :carol .
 
 print(result.stats)
-# {'steps': 4, 'derived': 3, 'time_ms': 1.4, 'not_entail_failed': False}
+# {'steps': 3, 'derived': 3, 'time_ms': 1.4, 'not_entail_failed': False}
 ```
 
 ### Command line
@@ -200,15 +200,15 @@ Builtins use canonical W3C SWAP namespace URIs. The `e:` prefix is reserved for 
 
 | Namespace | Prefix | Count | Examples |
 |---|---|---|---|
-| `http://www.w3.org/2000/10/swap/math#` | `math:` | 44 | `greaterThan`, `sum`, `product`, `sin`, `floor` |
-| `http://www.w3.org/2000/10/swap/log#` | `log:` | 44 | `skolem`, `content`, `onNegativeSurface`, `implies` |
-| `http://www.w3.org/2000/10/swap/string#` | `string:` | 30 | `contains`, `concat`, `replace`, `matches` |
-| `http://www.w3.org/2000/10/swap/list#` | `list:` | 27 | `in`, `length`, `append`, `sort`, `unique` |
+| `http://www.w3.org/2000/10/swap/math#` | `math:` | 46 | `greaterThan`, `sum`, `product`, `sin`, `floor` |
+| `http://www.w3.org/2000/10/swap/log#` | `log:` | 59 | `skolem`, `content`, `onNegativeSurface`, `implies` |
+| `http://www.w3.org/2000/10/swap/string#` | `string:` | 32 | `contains`, `concat`, `replace`, `matches` |
+| `http://www.w3.org/2000/10/swap/list#` | `list:` | 28 | `in`, `length`, `append`, `sort`, `unique` |
 | `http://www.w3.org/2000/10/swap/time#` | `time:` | 13 | `now`, `year`, `month`, `hour`, `timeZone` |
-| `http://www.w3.org/2000/10/swap/crypto#` | `crypto:` | 5 | `md5`, `sha`, `sha256`, `sha512` |
+| `http://www.w3.org/2000/10/swap/crypto#` | `crypto:` | 4 | `md5`, `sha`, `sha256`, `sha512` |
 | `http://www.w3.org/2000/10/swap/graph#` | `graph:` | 9 | `member`, `difference`, `union` |
 | `http://www.w3.org/2000/10/swap/reason#` | `reason:` | 9 | `because`, `binding`, `rule`, `source` |
-| `http://eulersharp.sourceforge.net/2003/03swap/log-rules#` | `e:` | ~45 | `calculate`, `findall`, `closure`, `exec`, `sigmoid` |
+| `http://eulersharp.sourceforge.net/2003/03swap/log-rules#` | `e:` | 71 | `calculate`, `findall`, `closure`, `exec`, `sigmoid` |
 
 See [docs/builtins.md](docs/builtins.md) for the full list with descriptions and examples.
 
