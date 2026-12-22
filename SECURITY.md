@@ -89,7 +89,9 @@ name itself.
 2. Remove the builtins that read files and URLs. The `builtins` argument replaces
    the default set, so a builtin that is not in the dict does not run.
 3. Pass only local paths or strings as input.
-4. Set `timeout_seconds`, `max_steps` and `limit_answers`.
+4. Set `timeout_seconds`, `max_steps` and `limit_answers`. The time limit does not
+   stop one long builtin call, for example a slow regular expression or a very
+   large power.
 5. Run pyeye in a container with no network and few files.
 
 ```python

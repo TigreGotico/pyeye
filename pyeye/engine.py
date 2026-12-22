@@ -331,10 +331,7 @@ class Engine:
         global_processed: set[tuple[int, int]] = set()
         self._tabling_cache = {}
 
-        if self._timeout_seconds is not None:
-            self._deadline = _time.monotonic() + self._timeout_seconds
-        else:
-            self._deadline = None
+        self._start_clock()
 
         while True:
             self._check_timeout()
@@ -356,11 +353,16 @@ class Engine:
             if self._max_steps > 0 and self._step_count >= self._max_steps:
                 break
 
+    def _start_clock(self) -> None:
+        """Set the deadline to ``timeout_seconds`` from this moment."""
+        self._deadline = (None if self._timeout_seconds is None
+                          else _time.monotonic() + self._timeout_seconds)
+
     def _check_timeout(self) -> None:
         """Raise ReasoningTimeoutError if deadline exceeded."""
         if self._deadline is not None and _time.monotonic() > self._deadline:
             raise ReasoningTimeoutError(
-                f"Forward chaining exceeded {self._timeout_seconds}s timeout. "
+                f"Reasoning exceeded {self._timeout_seconds}s timeout. "
                 "Use max_steps= to cap derivations or timeout_seconds=None to disable."
             )
 
@@ -1312,6 +1314,7 @@ class Engine:
         sibling-goal variables it cannot see.  A goal whose predicate matches no
         rule head is a pure store lookup; a rule-defined predicate is tabled.
         """
+        self._check_timeout()
         resolved = apply_binding_to_triple(goal, binding)
 
         if isinstance(resolved.predicate, NamedNode):

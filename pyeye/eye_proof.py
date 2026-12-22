@@ -306,9 +306,8 @@ class ProofBuilder:
     # -- query components -----------------------------------------------------
 
     def build(self, query_rules: list[tuple[Rule, str]]) -> "Proof":
-        # The engine's run() deadline may already be near; proof reconstruction
-        # is bounded by its own step budget (and the caller's wall clock).
-        self.engine._deadline = None
+        # The deadline of run() may already be near, so the proof gets the full limit again.
+        self.engine._start_clock()
         self._ensure_replay()
         components: list[Inference] = []
         for rule, source in query_rules:
@@ -332,6 +331,7 @@ class ProofBuilder:
     # -- SLD search (EYE clause order: facts, then rules, in load order) ------
 
     def _budget_ok(self) -> bool:
+        self.engine._check_timeout()
         self._steps -= 1
         return self._steps > 0
 

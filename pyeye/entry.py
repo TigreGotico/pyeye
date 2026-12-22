@@ -377,6 +377,8 @@ def _execute_impl(
     )
     if run_forward:
         engine.run()
+    else:
+        engine._start_clock()
 
     # -- proof mode ----------------------------------------------------------
     # Emit an EYE-compatible proof trace (reason: vocabulary) of the query,

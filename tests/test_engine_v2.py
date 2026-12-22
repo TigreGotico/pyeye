@@ -1,10 +1,12 @@
 """Tests for v2 engine: copy_rule, unified resolution, tabling."""
 
 import itertools
+import time
 from types import SimpleNamespace
 
 import pytest
 
+from pyeye import execute
 from pyeye.term import (
     Variable, NamedNode, Literal, Existential, ListTerm, Formula, Triple,
     Binding, _next_var_id,
@@ -235,3 +237,32 @@ def test_timeout_is_checked_inside_one_join(monkeypatch):
     engine._deadline = 100
     with pytest.raises(ReasoningTimeoutError):
         engine._match_patterns_sequential(patterns, {})
+
+
+_PREFIX = ("@prefix : <http://x/> .\n"
+           "@prefix log: <http://www.w3.org/2000/10/swap/log#> .\n")
+_FACTS = _PREFIX + "\n".join(f":s{i} :p :o{i} ." for i in range(60))
+_JOIN = "?a :p ?b . ?c :p ?d . ?e :p ?f . ?g :p ?h . ?i :p ?j ."
+
+
+@pytest.mark.parametrize("kind", ["backward", "collectAllIn", "proof"])
+def test_the_time_limit_stops_each_kind_of_search(kind, tmp_path):
+    """A join of 60^5 rows takes far longer than the limit of 1 s."""
+    options = {}
+    rule = "{ ?a :p ?b } => { ?a :r ?b } ."
+    if kind == "backward":
+        rule = f"{{ :r :q ?j }} <= {{ {_JOIN} }} ."
+        options = {"forward": False, "query": Triple(
+            NamedNode("http://x/r"), NamedNode("http://x/q"), Variable("Z"))}
+    elif kind == "collectAllIn":
+        rule = f"{{ (?a {{ {_JOIN} }} ?l) log:collectAllIn ?s }} => {{ :r :q ?l }} ."
+    else:
+        query = tmp_path / "query.n3"
+        query.write_text(f"{_PREFIX}{{ {_JOIN} }} => {{ :r :q ?j }} .")
+        options = {"proof": True, "query_paths": [str(query)]}
+    facts = tmp_path / "facts.n3"
+    facts.write_text(_FACTS)
+    start = time.monotonic()
+    with pytest.raises(ReasoningTimeoutError):
+        execute(data_paths=[str(facts)], rule_strings=[_PREFIX + rule], timeout_seconds=1, **options)
+    assert time.monotonic() - start < 20

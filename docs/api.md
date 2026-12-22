@@ -69,7 +69,7 @@ result = execute(
 | `explain` | `bool` | `False` | If `True`, collect proof trees for each derived triple. |
 | `max_steps` | `int` | `-1` | Hard cap on forward-chaining rule firings. `-1` means unlimited. |
 | `limit_answers` | `int` | `-1` | Stop after this many new derivations. `-1` means unlimited. |
-| `timeout_seconds` | `float \| None` | `30.0` | Wall-clock deadline for forward chaining. Raises `ReasoningTimeoutError` if exceeded. `None` disables the guard. |
+| `timeout_seconds` | `float \| None` | `30.0` | Wall-clock limit for the reasoning. Raises `ReasoningTimeoutError` if exceeded. With `proof=True`, the proof gets the same limit again. One long builtin call is not stopped. `None` disables the guard. |
 | `prefixes` | `dict[str, str] \| None` | `None` | Additional prefix mappings for output N3 serialization. |
 | `nope` | `bool` | `False` | Skip all reasoning; just parse and return the input facts. |
 | `pass_mode` | `bool` | `False` | Include input facts in the output (deductive closure = input + derived). |
@@ -835,7 +835,7 @@ for iri in sorted(BUILTIN_REGISTRY):
 
 ## `ReasoningTimeoutError`
 
-Raised by `engine.run()` when the wall-clock timeout is exceeded.
+Raised by `execute()` and `engine.run()` when the wall-clock timeout is exceeded.
 
 ```python
 from pyeye.engine import ReasoningTimeoutError
