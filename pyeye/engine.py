@@ -22,13 +22,17 @@ Public API
 from __future__ import annotations
 
 import time as _time
+from contextlib import contextmanager
+from functools import wraps
 from typing import Any
 
 from pyeye.term import (
     NamedNode, Literal, Variable, Existential, Formula, Triple, Term, Binding,
     ListTerm, NegativeSurface, TripleTerm, _next_var_id,
 )
-from pyeye.unify import unify, unify_terms, apply_binding_to_triple, apply_binding, term_contains_var
+from pyeye.unify import (
+    unify, unify_terms, apply_binding_to_triple, apply_binding, term_contains_var, search_check,
+)
 from pyeye.store import TripleStore
 from pyeye.parser import Rule
 from pyeye.builtins import (
@@ -59,6 +63,15 @@ def _is_nonground_tripleterm(term: Term) -> bool:
     the unifier, so the store must not pre-filter on it.
     """
     return isinstance(term, TripleTerm) and not term.is_ground()
+
+
+def _limited(method):
+    """Give each call of an engine method its own time limit."""
+    @wraps(method)
+    def call(self, *args):
+        with self._time_limit():
+            return method(self, *args)
+    return call
 
 
 # ---------------------------------------------------------------------------
@@ -267,10 +280,10 @@ class Engine:
                 and isinstance(triple.object, NamedNode)):
             self._tabled_predicates.add(triple.object.value)
         if new and self._rules:
-            self._start_clock()
             self._incremental_derive(triple)
         return new
 
+    @_limited
     def _incremental_derive(self, new_triple: Triple) -> None:
         """Re-evaluate rules that could derive new facts from *new_triple*."""
         queue = [new_triple]
@@ -322,6 +335,7 @@ class Engine:
 
     # -- execution -----------------------------------------------------------
 
+    @_limited
     def run(self) -> None:
         """Run forward chaining to fixpoint or until a limit is hit.
 
@@ -331,8 +345,6 @@ class Engine:
         """
         global_processed: set[tuple[int, int]] = set()
         self._tabling_cache = {}
-
-        self._start_clock()
 
         while True:
             self._check_timeout()
@@ -354,10 +366,17 @@ class Engine:
             if self._max_steps > 0 and self._step_count >= self._max_steps:
                 break
 
-    def _start_clock(self) -> None:
-        """Set the deadline to ``timeout_seconds`` from this moment."""
+    @contextmanager
+    def _time_limit(self):
+        """Give the block ``timeout_seconds``, also inside the matcher."""
         self._deadline = (None if self._timeout_seconds is None
                           else _time.monotonic() + self._timeout_seconds)
+        token = search_check.set(self._check_timeout)
+        try:
+            yield
+        finally:
+            search_check.reset(token)
+            self._deadline = None
 
     def _check_timeout(self) -> None:
         """Raise ReasoningTimeoutError if deadline exceeded."""
@@ -1112,13 +1131,13 @@ class Engine:
 
     # -- backward chaining ---------------------------------------------------
 
+    @_limited
     def backward_chain(self, query: Triple) -> list[Binding]:
         """Goal-directed reasoning: find all bindings that satisfy *query*.
 
         Returns one binding dict per solution, keyed by the query variable's
         ``id`` (``execute()`` re-keys these by variable name for its callers).
         """
-        self._start_clock()
         raw = self._solve([query], {})
 
         # Resolve Variable chains in results
@@ -1739,6 +1758,7 @@ class Engine:
     def has_query_rules(self) -> bool:
         return any(getattr(r, "is_query", False) for r in self._rules)
 
+    @_limited
     def collect_answers(self) -> list[Triple]:
         """Re-evaluate every --query rule against the final store and collect
         all ground head instantiations as the answer set.
@@ -1748,7 +1768,6 @@ class Engine:
         whether the triple already exists in the store (EYE outputs the matched
         conclusions, not only newly-derived facts).
         """
-        self._start_clock()
         for rule in self._rules:
             if not getattr(rule, "is_query", False):
                 continue

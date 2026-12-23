@@ -12,6 +12,7 @@ from pyeye.term import (
     Binding, _next_var_id,
 )
 from pyeye.parser import Rule, parse_n3
+from pyeye.unify import unify
 from pyeye.engine import Engine, copy_rule, ContradictionError, ReasoningTimeoutError
 
 
@@ -266,3 +267,35 @@ def test_the_time_limit_stops_each_kind_of_search(kind, tmp_path):
     with pytest.raises(ReasoningTimeoutError):
         execute(data_paths=[str(facts)], rule_strings=[_PREFIX + rule], timeout_seconds=1, **options)
     assert time.monotonic() - start < 20
+
+
+def test_the_time_limit_stops_the_match_of_a_quoted_graph(tmp_path):
+    facts = " . ".join(f":a{i} :p :b{i}" for i in range(10))
+    premise = " . ".join(f"?x{i} :p ?y{i}" for i in range(9))
+    start = time.monotonic()
+    with pytest.raises(ReasoningTimeoutError):
+        execute(data_strings=[f"{_PREFIX}:s :says {{ {facts} }} ."],
+                rule_strings=[f"{_PREFIX}{{ ?s :says {{ {premise} }} }} => {{ ?s :q :r }} ."],
+                timeout_seconds=1)
+    assert time.monotonic() - start < 20
+
+
+def test_a_proof_that_runs_out_of_time_is_an_error(tmp_path):
+    query = tmp_path / "query.n3"
+    query.write_text(f"{_PREFIX}{{ :a :q ?y }} => {{ :a :ok ?y }} .")
+    rule = tmp_path / "rule.n3"
+    rule.write_text(f"{_PREFIX}{{ ?x :q ?y }} <= {{ (?x) :q ?y }} .")
+    with pytest.raises(ReasoningTimeoutError):
+        execute(rule_paths=[str(rule)], query_paths=[str(query)], proof=True, timeout_seconds=1)
+
+
+def test_a_match_outside_an_engine_call_has_no_time_limit(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr("pyeye.engine._time", SimpleNamespace(monotonic=lambda: clock.now))
+    p = NamedNode("http://x/p")
+    graph = Formula(triples=(Triple(p, p, p),))
+    engine = Engine(timeout_seconds=10)
+    engine.add_triple(Triple(p, p, graph))
+    engine.run()
+    clock.now = 100.0
+    assert unify(Triple(p, p, Formula(triples=(Triple(Variable("X"), p, p),))), Triple(p, p, graph))

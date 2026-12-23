@@ -32,6 +32,7 @@ import re
 from dataclasses import dataclass, field
 
 from pyeye.builtins import ShellDisabledError
+from pyeye.engine import ReasoningTimeoutError
 from pyeye.term import (
     NamedNode, Literal, Variable, Existential, Formula, Triple, Term,
     ListTerm, TripleTerm, FormulaTerm, Binding,
@@ -306,8 +307,10 @@ class ProofBuilder:
     # -- query components -----------------------------------------------------
 
     def build(self, query_rules: list[tuple[Rule, str]]) -> "Proof":
-        # The deadline of run() may already be near, so the proof gets the full limit again.
-        self.engine._start_clock()
+        with self.engine._time_limit():
+            return self._build(query_rules)
+
+    def _build(self, query_rules: list[tuple[Rule, str]]) -> "Proof":
         self._ensure_replay()
         components: list[Inference] = []
         for rule, source in query_rules:
@@ -366,7 +369,7 @@ class ProofBuilder:
             try:
                 solutions = self.engine._match_patterns_sequential(
                     [atom], dict(b))
-            except ShellDisabledError:
+            except (ShellDisabledError, ReasoningTimeoutError):
                 raise
             except Exception:
                 return
@@ -413,7 +416,7 @@ class ProofBuilder:
                 try:
                     solutions = self.engine._match_patterns_sequential(
                         [atom], dict(b))
-                except ShellDisabledError:
+                except (ShellDisabledError, ReasoningTimeoutError):
                     raise
                 except Exception:
                     return

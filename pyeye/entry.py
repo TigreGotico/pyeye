@@ -462,10 +462,8 @@ def _execute_impl(
     not_entail_failed = False
     if not_entail is not None:
         from pyeye.unify import unify
-        for store_triple in engine.store:
-            if unify(not_entail, store_triple) is not None:
-                not_entail_failed = True
-                break
+        with engine._time_limit():
+            not_entail_failed = any(unify(not_entail, t) is not None for t in engine.store)
 
     _sys.setrecursionlimit(_prev_reclimit)
     return Result(
