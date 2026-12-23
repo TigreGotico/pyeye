@@ -1,10 +1,18 @@
 """Tests for v2 engine: copy_rule, unified resolution, tabling."""
 
+import itertools
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from pyeye import execute
 from pyeye.term import (
     Variable, NamedNode, Literal, Existential, ListTerm, Formula, Triple,
     Binding, _next_var_id,
 )
 from pyeye.parser import Rule, parse_n3
+from pyeye.unify import unify
 from pyeye.engine import Engine, copy_rule, ContradictionError, ReasoningTimeoutError
 
 
@@ -216,3 +224,100 @@ class TestPremiseBlankNodes:
         )
         out = _premise_existentials_to_vars(rule)
         assert out.head.triples[0].object == b
+
+
+def test_timeout_is_checked_inside_one_join(monkeypatch):
+    """The third pattern joins 400 bindings; the clock passes the limit inside that join."""
+    p = NamedNode("http://x/p")
+    engine = Engine()
+    for i in range(20):
+        engine.add_triple(Triple(NamedNode(f"http://x/s{i}"), p, NamedNode(f"http://x/o{i}")))
+    patterns = [Triple(Variable(f"S{i}"), p, Variable(f"O{i}")) for i in range(3)]
+    ticks = itertools.count()
+    monkeypatch.setattr("pyeye.engine._time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    engine._deadline = 100
+    with pytest.raises(ReasoningTimeoutError):
+        engine._match_patterns_sequential(patterns, {})
+
+
+_PREFIX = ("@prefix : <http://x/> .\n"
+           "@prefix log: <http://www.w3.org/2000/10/swap/log#> .\n")
+_FACTS = _PREFIX + "\n".join(f":s{i} :p :o{i} ." for i in range(60))
+_JOIN = "?a :p ?b . ?c :p ?d . ?e :p ?f . ?g :p ?h . ?i :p ?j ."
+
+
+@pytest.mark.parametrize("kind", ["backward", "collectAllIn", "proof"])
+def test_the_time_limit_stops_each_kind_of_search(kind, tmp_path):
+    """A join of 60^5 rows takes far longer than the limit of 1 s."""
+    options = {}
+    rule = "{ ?a :p ?b } => { ?a :r ?b } ."
+    if kind == "backward":
+        rule = f"{{ :r :q ?j }} <= {{ {_JOIN} }} ."
+        options = {"forward": False, "query": Triple(
+            NamedNode("http://x/r"), NamedNode("http://x/q"), Variable("Z"))}
+    elif kind == "collectAllIn":
+        rule = f"{{ (?a {{ {_JOIN} }} ?l) log:collectAllIn ?s }} => {{ :r :q ?l }} ."
+    else:
+        query = tmp_path / "query.n3"
+        query.write_text(f"{_PREFIX}{{ {_JOIN} }} => {{ :r :q ?j }} .")
+        options = {"proof": True, "query_paths": [str(query)]}
+    facts = tmp_path / "facts.n3"
+    facts.write_text(_FACTS)
+    start = time.monotonic()
+    with pytest.raises(ReasoningTimeoutError):
+        execute(data_paths=[str(facts)], rule_strings=[_PREFIX + rule], timeout_seconds=1, **options)
+    assert time.monotonic() - start < 20
+
+
+def test_the_time_limit_stops_the_match_of_a_quoted_graph(tmp_path):
+    facts = " . ".join(f":a{i} :p :b{i}" for i in range(10))
+    premise = " . ".join(f"?x{i} :p ?y{i}" for i in range(9))
+    start = time.monotonic()
+    with pytest.raises(ReasoningTimeoutError):
+        execute(data_strings=[f"{_PREFIX}:s :says {{ {facts} }} ."],
+                rule_strings=[f"{_PREFIX}{{ ?s :says {{ {premise} }} }} => {{ ?s :q :r }} ."],
+                timeout_seconds=1)
+    assert time.monotonic() - start < 20
+
+
+def test_a_proof_that_runs_out_of_time_is_an_error(tmp_path):
+    query = tmp_path / "query.n3"
+    query.write_text(f"{_PREFIX}{{ :a :q ?y }} => {{ :a :ok ?y }} .")
+    rule = tmp_path / "rule.n3"
+    rule.write_text(f"{_PREFIX}{{ ?x :q ?y }} <= {{ (?x) :q ?y }} .")
+    with pytest.raises(ReasoningTimeoutError):
+        execute(rule_paths=[str(rule)], query_paths=[str(query)], proof=True, timeout_seconds=1)
+
+
+def test_a_match_outside_an_engine_call_has_no_time_limit(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr("pyeye.engine._time", SimpleNamespace(monotonic=lambda: clock.now))
+    p = NamedNode("http://x/p")
+    graph = Formula(triples=(Triple(p, p, p),))
+    engine = Engine(timeout_seconds=10)
+    engine.add_triple(Triple(p, p, graph))
+    engine.run()
+    clock.now = 100.0
+    assert unify(Triple(p, p, Formula(triples=(Triple(Variable("X"), p, p),))), Triple(p, p, graph))
+
+
+def test_engine_calls_take_keyword_arguments():
+    p = NamedNode("http://x/p")
+    engine = Engine()
+    engine.add_triple(Triple(p, p, p))
+    assert [list(b.values()) for b in engine.backward_chain(query=Triple(p, p, Variable("O")))] == [[p]]
+
+
+def test_a_nested_engine_call_keeps_the_outer_deadline(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr("pyeye.engine._time", SimpleNamespace(monotonic=lambda: clock.now))
+    p = NamedNode("http://x/p")
+    engine = Engine(timeout_seconds=10)
+    with engine._time_limit():
+        clock.now = 6.0
+        engine.backward_chain(Triple(p, p, p))
+        engine.add_triple(Triple(p, p, p))
+        clock.now = 11.0
+        with pytest.raises(ReasoningTimeoutError):
+            engine._check_timeout()
+    engine._check_timeout()

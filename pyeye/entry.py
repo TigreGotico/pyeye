@@ -10,16 +10,16 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from pyeye.term import Triple, Quad, NamedNode
+from pyeye.term import (
+    Formula, ListTerm, NamedNode, Quad, Triple, TripleTerm, Variable,
+)
 from pyeye.parser import (
     parse_n3, load_data_string, load_data_file, ParsedDocument, Rule
 )
 from pyeye.builtins import Builtin
 from pyeye.engine import Engine, ReasoningTimeoutError
+from pyeye.net import fetch, is_http_url
 from pyeye.output import N3Writer
-
-import ipaddress as _ipaddress
-import urllib.parse as _urllib_parse
 
 
 @dataclass
@@ -91,6 +91,7 @@ def _execute_impl(
     explain_format: Literal["n3", "dot", "html"] = "n3",
     proof: bool = False,
     source_urls: dict[str, str] | None = None,
+    allow_shell: bool = False,
 ) -> Result:
     """Run N3 reasoning and return derived triples as N3 text.
 
@@ -105,7 +106,9 @@ def _execute_impl(
     rule_strings :
         Inline N3 rule strings.
     builtins :
-        Custom builtin registry (merged with the default set).
+        Builtins to use, keyed by predicate IRI.  The dict replaces the
+        default set.  To add to the default set, pass
+        ``{**BUILTIN_REGISTRY, ...}``; to remove builtins, pass a filtered copy.
     explain :
         If True, collect proof explanations (Phase 2).
     max_steps :
@@ -155,6 +158,10 @@ def _execute_impl(
         rules that generate an unbounded number of new triples.  Pass
         ``None`` to disable the guard entirely (use only when you are certain
         the rules terminate).
+    allow_shell :
+        If True, ``e:exec`` and ``log:shell`` may run allowlisted commands.
+        If False (default), a rule that asks for a command raises
+        ``ShellDisabledError`` and no command runs.
     """
     start = time.monotonic()
 
@@ -183,56 +190,26 @@ def _execute_impl(
         return path
 
     # -- helper: resolve path (HTTP with optional caching) -------------------
-    def _validate_url(path: str) -> bool:
-        """Reject URLs targeting private IPs or non-HTTP schemes."""
-        parsed = _urllib_parse.urlparse(path)
-        if parsed.scheme not in ("http", "https"):
-            return False  # pragma: no cover — _resolve_path only passes http/https
-        if parsed.hostname:
-            try:
-                ip = _ipaddress.ip_address(parsed.hostname)
-                if ip.is_private or ip.is_loopback or ip.is_link_local:
-                    return False
-            except ValueError:  # pragma: no cover — needs non-IP hostname + network
-                pass
-        return True  # pragma: no cover — needs public URL + network to reach here
-
     def _resolve_path(path: str) -> str:
-        """Resolve a path, fetching HTTP URIs with optional caching.
-
-        SSRF protection: rejects URLs targeting private IP ranges.
-        """
-        if path.startswith(("http://", "https://")):
-            if not _validate_url(path):
-                raise ValueError(f"Blocked URL (private IP or invalid scheme): {path}")
-            import urllib.request as _urllib_req  # pragma: no cover
-            import hashlib as _hash  # pragma: no cover
-            import os as _os  # pragma: no cover
-            if cache_dir:  # pragma: no cover
-                # Cache key: hash of URL
-                cache_key = _hash.sha256(path.encode()).hexdigest()[:16]
-                cached = _os.path.join(cache_dir, cache_key)
-                if _os.path.exists(cached):
-                    return cached
-                # Fetch and cache
-                _os.makedirs(cache_dir, exist_ok=True)
-                with _urllib_req.urlopen(path, timeout=60) as resp:
-                    content = resp.read()
-                with open(cached, "wb") as f:
-                    f.write(content)
-                return cached
-            else:  # pragma: no cover
-                # Fetch to temp file
-                import tempfile as _tempfile
-                with _urllib_req.urlopen(path, timeout=60) as resp:
-                    content = resp.read()
-                tmp = _tempfile.NamedTemporaryFile(
-                    suffix=".n3", delete=False, mode="wb"
-                )
+        """Return a local path for *path*, downloading it when it is a URL."""
+        if not is_http_url(path):
+            return path
+        import hashlib as _hash
+        import os as _os
+        import tempfile as _tempfile
+        if not cache_dir:
+            content = fetch(path)
+            with _tempfile.NamedTemporaryFile(suffix=".n3", delete=False) as tmp:
                 tmp.write(content)
-                tmp.close()
-                return tmp.name
-        return path
+            return tmp.name
+        cached = _os.path.join(
+            cache_dir, _hash.sha256(path.encode()).hexdigest()[:16])
+        if not _os.path.exists(cached):
+            content = fetch(path)
+            _os.makedirs(cache_dir, exist_ok=True)
+            with open(cached, "wb") as f:
+                f.write(content)
+        return cached
 
     # -- load data -----------------------------------------------------------
     if data_paths:
@@ -312,12 +289,11 @@ def _execute_impl(
     if any(r.is_query for r in all_rules):
         has_query_rules = True
     _log_implies_answer_iri = "http://www.w3.org/2000/10/swap/log#impliesAnswer"
-    from pyeye.term import Formula as _Formula
     if any(
         isinstance(t.predicate, NamedNode)
         and t.predicate.value == _log_implies_answer_iri
-        and isinstance(t.subject, _Formula)
-        and isinstance(t.object, _Formula)
+        and isinstance(t.subject, Formula)
+        and isinstance(t.object, Formula)
         for t in all_triples
     ):
         has_query_rules = True
@@ -344,6 +320,7 @@ def _execute_impl(
         djiti_debug=djiti_debug,
         explain=explain,
         timeout_seconds=timeout_seconds,
+        allow_shell=allow_shell,
     )
     if proof:
         engine._record_derivations = True
@@ -355,8 +332,8 @@ def _execute_impl(
         if (
             isinstance(t.predicate, NamedNode)
             and t.predicate.value in (_log_implies_iri, _log_implies_answer_iri)
-            and isinstance(t.subject, _Formula)
-            and isinstance(t.object, _Formula)
+            and isinstance(t.subject, Formula)
+            and isinstance(t.object, Formula)
         ):
             is_ans = t.predicate.value == _log_implies_answer_iri
             all_rules.append(Rule(body=t.subject, head=t.object, is_query=is_ans))
@@ -372,16 +349,14 @@ def _execute_impl(
     # Apply RDFS entailment (if enabled)
     if entail and not nope:
         from pyeye.rdfs import apply_rdfs_entailment
-        rdfs_count = apply_rdfs_entailment(engine.store)
+        entailed = apply_rdfs_entailment(engine.store)
     else:
-        rdfs_count = 0
+        entailed = 0
 
     # Apply OWL 2 RL entailment (implies entail=True)
     if entail_owl and not nope:
         from pyeye.owl import apply_owl_rl_entailment
-        owl_count = apply_owl_rl_entailment(engine.store)
-    else:
-        owl_count = 0
+        entailed += apply_owl_rl_entailment(engine.store)
 
     # Snapshot baseline (input facts should not count as derived)
     engine.snapshot_initial()
@@ -432,10 +407,15 @@ def _execute_impl(
                    "time_ms": (time.monotonic() - start) * 1000},
         )
 
-    # Run backward chaining (if query Triple is set)
+    # Run backward chaining (if query Triple is set).  Engine bindings are
+    # keyed by Variable id; re-key them by variable name for the public API.
     query_answers: list = []
     if query is not None and not nope:
-        query_answers = engine.backward_chain(query)
+        query, _var_names = _merge_variables(query)
+        query_answers = [
+            {_var_names.get(k, k): v for k, v in b.items()}
+            for b in engine.backward_chain(query)
+        ]
 
     # Collect query answers (head instantiations of --query rules)
     if has_query_rules:
@@ -469,29 +449,60 @@ def _execute_impl(
         # Only derived triples
         output_triples = engine.derived_triples
 
+    # The closure output repeats the input facts, so its length is not the
+    # number of derived triples.
+    if has_query_rules and not (pass_mode or pass_all):
+        derived = len(output_triples)
+    else:
+        derived = entailed + len(engine.derived_triples)
+
     triples_text = writer.write_triples(output_triples)
 
     # Check not_entail: verify the triple is NOT in the store
     not_entail_failed = False
     if not_entail is not None:
         from pyeye.unify import unify
-        for store_triple in engine.store:
-            if unify(not_entail, store_triple) is not None:
-                not_entail_failed = True
-                break
+        with engine._time_limit():
+            not_entail_failed = any(unify(not_entail, t) is not None for t in engine.store)
 
     _sys.setrecursionlimit(_prev_reclimit)
     return Result(
         triples=triples_text,
         stats={
             "steps": engine.step_count,
-            "derived": len(output_triples),
+            "derived": derived,
             "time_ms": elapsed * 1000,
             "not_entail_failed": not_entail_failed,
         },
         explains=_format_proofs(engine._proof_trees if explain else [], explain_format),
         query_answers=query_answers,
     )
+
+
+def _merge_variables(query: Triple) -> tuple[Triple, dict[int, str]]:
+    """Make all variables of *query* that have the same name one variable.
+
+    Returns the new query and the name of each variable id.
+    """
+    by_name: dict[str, Variable] = {}
+
+    def merge(term):
+        if isinstance(term, Variable):
+            return by_name.setdefault(term.name, term)
+        if isinstance(term, ListTerm):
+            return ListTerm(tuple(merge(i) for i in term.items))
+        if isinstance(term, Formula):
+            return Formula(tuple(merge_triple(t) for t in term.triples))
+        if isinstance(term, TripleTerm):
+            return TripleTerm(merge(term.subject), merge(term.predicate),
+                              merge(term.object))
+        return term
+
+    def merge_triple(t: Triple) -> Triple:
+        return Triple(merge(t.subject), merge(t.predicate), merge(t.object))
+
+    merged = merge_triple(query)
+    return merged, {v.id: name for name, v in by_name.items()}
 
 
 def _format_proofs(

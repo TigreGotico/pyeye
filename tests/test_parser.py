@@ -262,6 +262,40 @@ class TestLoadDataString:
 """)
         assert len(doc.triples) == 2
 
+    def test_collection_becomes_listterm(self):
+        """rdflib rdf:first/rdf:rest chains are rebuilt as native ListTerm."""
+        from pyeye.term import ListTerm
+        doc = load_data_string(
+            "@prefix : <http://ex.org/> .\n:a :items (10 20 30) .")
+        assert len(doc.triples) == 1
+        obj = doc.triples[0].object
+        assert isinstance(obj, ListTerm)
+        assert [t.value for t in obj.items] == ["10", "20", "30"]
+
+    def test_nested_collection(self):
+        from pyeye.term import ListTerm
+        doc = load_data_string(
+            "@prefix : <http://ex.org/> .\n:a :items (10 (20 21) 30) .")
+        obj = doc.triples[0].object
+        assert isinstance(obj, ListTerm)
+        assert isinstance(obj.items[1], ListTerm)
+        assert [t.value for t in obj.items[1].items] == ["20", "21"]
+
+    def test_empty_collection_is_empty_listterm(self):
+        from pyeye.term import ListTerm
+        doc = load_data_string(
+            "@prefix : <http://ex.org/> .\n:a :items () .")
+        assert doc.triples[0].object == ListTerm(items=())
+
+    def test_collection_in_file(self, tmp_path):
+        from pyeye.parser import load_data_file
+        from pyeye.term import ListTerm
+        f = tmp_path / "data.ttl"
+        f.write_text("@prefix : <http://ex.org/> .\n:a :items (:x :y) .")
+        doc = load_data_file(str(f))
+        assert len(doc.triples) == 1
+        assert isinstance(doc.triples[0].object, ListTerm)
+
 
 # -- error handling ----------------------------------------------------------
 
@@ -334,3 +368,89 @@ class TestBlankNodeLabels:
         t = doc.triples[0]
         assert t.subject.value == "https://x.org/dir/dpe#a"
         assert t.predicate.value == "https://x.org/dir/dpe#re"
+
+
+class TestBadSyntax:
+    """Bad input raises ParseError with the source and the line number."""
+
+    HEAD = "@prefix : <http://ex.org/> .\n# comment\n:a :p \"\"\"two\nlines\"\"\" .\n"
+
+    @pytest.mark.parametrize("line,message", [
+        (":a :p $b .", r"Unexpected character '\$'"),
+        (":a :p :b § :c .", "Unexpected character '§'"),
+        (":a :p `b` .", "Unexpected character '`'"),
+        (':a :p "open .', "Unterminated string"),
+        (":a :p 'open .", "Unterminated string"),
+        (':a :p """open .', "Unterminated string"),
+        (":a :p ex:b .", "Undeclared prefix 'ex:'"),
+        ("{ :a ex:p ?X } => { :a :q ?X } .", "Undeclared prefix 'ex:'"),
+        (':a :p "1"^^xsd:integer .', "Undeclared prefix 'xsd:'"),
+        (":a :p <http://ex.org/{b}> .", "Forbidden character"),
+        (":a :p ) .", "Unexpected RP"),
+    ])
+    def test_message_and_line(self, line, message):
+        with pytest.raises(ParseError, match=f"{message}.* at file.n3:5$"):
+            parse_n3(self.HEAD + line + "\n:c :p :d .\n", source="file.n3")
+
+    def test_end_of_input(self):
+        with pytest.raises(ParseError, match=":2$"):
+            parse_n3("@prefix : <http://ex.org/> .\n{ :a :p :b ")
+
+    def test_undeclared_default_prefix(self):
+        with pytest.raises(ParseError, match="Undeclared prefix ':'"):
+            parse_n3(":a :p :b .")
+
+    def test_data_file(self, tmp_path):
+        from pyeye import execute
+        path = tmp_path / "bad.ttl"
+        path.write_text('@prefix : <http://ex.org/> .\n:a :p "open .\n')
+        with pytest.raises(ParseError, match="bad.ttl.*line 2"):
+            execute(data_paths=[str(path)])
+
+    @pytest.mark.parametrize("text,value", [
+        ("'it is'", "it is"),
+        ("'say \"x\"'", 'say "x"'),
+        ('""', ""),
+        ("''", ""),
+        ('"a \\" b"', 'a " b'),
+        ('"""a "quoted" b"""', 'a "quoted" b'),
+        ("'''a 'b' c'''", "a 'b' c"),
+        ('"""a \\""" b"""', 'a """ b'),
+    ])
+    def test_valid_strings(self, text, value):
+        doc = parse_n3(f"<urn:a> <urn:p> {text} .")
+        assert [t.object.value for t in doc.triples] == [value]
+
+    def test_sparql_directives(self):
+        doc = parse_n3("BASE <http://ex.org/>\nprefix e: <http://e.org/>\n<a> e:p e:b .")
+        assert [t.subject.value for t in doc.triples] == ["http://ex.org/a"]
+        assert [t.object.value for t in doc.triples] == ["http://e.org/b"]
+
+
+class TestCyclicLists:
+    HEAD = ("@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "@prefix : <http://ex.org/> .\n:s :list _:a .\n")
+
+    @pytest.mark.parametrize("cells", [
+        "_:a rdf:first _:a ; rdf:rest () .",
+        "_:a rdf:first 1 ; rdf:rest _:a .",
+        "_:a rdf:first 1 ; rdf:rest _:b . _:b rdf:first 2 ; rdf:rest _:a .",
+        "_:a rdf:first _:b ; rdf:rest () . _:b rdf:first _:a ; rdf:rest () .",
+    ])
+    def test_cycle_is_a_clear_error(self, cells):
+        for load in (load_data_string, parse_n3):
+            with pytest.raises(ParseError, match="Cyclic RDF list"):
+                load(self.HEAD + cells)
+
+    def test_shared_list_is_not_a_cycle(self):
+        doc = load_data_string(
+            self.HEAD + "_:a rdf:first _:b ; rdf:rest _:c ."
+            "_:c rdf:first _:b ; rdf:rest () . _:b rdf:first 1 ; rdf:rest () .")
+        outer = [t.object for t in doc.triples if t.predicate.value.endswith("list")][0]
+        assert [i.items[0].value for i in outer.items] == ["1", "1"]
+
+
+@pytest.mark.parametrize("load", [load_data_string, parse_n3])
+def test_forbidden_iri_character_in_data(load):
+    with pytest.raises(ParseError, match="Forbidden character '{'"):
+        load("<http://ex.org/x y{> <urn:p> <urn:o> .")

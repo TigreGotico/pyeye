@@ -22,13 +22,17 @@ Public API
 from __future__ import annotations
 
 import time as _time
+from contextlib import contextmanager
+from functools import wraps
 from typing import Any
 
 from pyeye.term import (
     NamedNode, Literal, Variable, Existential, Formula, Triple, Term, Binding,
     ListTerm, NegativeSurface, TripleTerm, _next_var_id,
 )
-from pyeye.unify import unify, unify_terms, apply_binding_to_triple, apply_binding, term_contains_var
+from pyeye.unify import (
+    unify, unify_terms, apply_binding_to_triple, apply_binding, term_contains_var, search_check,
+)
 from pyeye.store import TripleStore
 from pyeye.parser import Rule
 from pyeye.builtins import (
@@ -59,6 +63,15 @@ def _is_nonground_tripleterm(term: Term) -> bool:
     the unifier, so the store must not pre-filter on it.
     """
     return isinstance(term, TripleTerm) and not term.is_ground()
+
+
+def _limited(method):
+    """Give each call of an engine method its own time limit."""
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        with self._time_limit():
+            return method(self, *args, **kwargs)
+    return call
 
 
 # ---------------------------------------------------------------------------
@@ -197,13 +210,14 @@ class Engine:
         djiti_debug: bool = False,
         explain: bool = False,
         timeout_seconds: float | None = 30.0,
+        allow_shell: bool = False,
     ) -> None:
         self.store = TripleStore()
         self._rules: list[Rule] = []
         self._derived_rule_hashes: set[int] = set()
-        self._builtins: dict[str, Builtin] = {**BUILTIN_REGISTRY}
-        if builtins:
-            self._builtins.update(builtins)
+        self._builtins: dict[str, Builtin] = dict(
+            BUILTIN_REGISTRY if builtins is None else builtins)
+        self.allow_shell = allow_shell
         self._max_steps = max_steps
         self._limit_answers = limit_answers
         self._timeout_seconds = timeout_seconds
@@ -269,12 +283,14 @@ class Engine:
             self._incremental_derive(triple)
         return new
 
+    @_limited
     def _incremental_derive(self, new_triple: Triple) -> None:
         """Re-evaluate rules that could derive new facts from *new_triple*."""
         queue = [new_triple]
         processed: set[Triple] = {new_triple}
 
         while queue:
+            self._check_timeout()
             current = queue.pop(0)
             for rule in self._rules:
                 if rule.is_backward:
@@ -312,7 +328,6 @@ class Engine:
                                             tree = self._build_proof_tree(rule, binding, ht)
                                             self._proof_trees.append(tree)
                                             self._proof_index[ht] = tree
-                        break
 
     def snapshot_initial(self) -> None:
         """Record the current store size as the baseline (input facts)."""
@@ -320,6 +335,7 @@ class Engine:
 
     # -- execution -----------------------------------------------------------
 
+    @_limited
     def run(self) -> None:
         """Run forward chaining to fixpoint or until a limit is hit.
 
@@ -329,11 +345,6 @@ class Engine:
         """
         global_processed: set[tuple[int, int]] = set()
         self._tabling_cache = {}
-
-        if self._timeout_seconds is not None:
-            self._deadline = _time.monotonic() + self._timeout_seconds
-        else:
-            self._deadline = None
 
         while True:
             self._check_timeout()
@@ -355,11 +366,27 @@ class Engine:
             if self._max_steps > 0 and self._step_count >= self._max_steps:
                 break
 
+    @contextmanager
+    def _time_limit(self):
+        """Give the block ``timeout_seconds``, also inside the matcher.
+
+        A nested block keeps the deadline of the outer one.
+        """
+        outer = self._deadline
+        if outer is None and self._timeout_seconds is not None:
+            self._deadline = _time.monotonic() + self._timeout_seconds
+        token = search_check.set(self._check_timeout)
+        try:
+            yield
+        finally:
+            search_check.reset(token)
+            self._deadline = outer
+
     def _check_timeout(self) -> None:
         """Raise ReasoningTimeoutError if deadline exceeded."""
         if self._deadline is not None and _time.monotonic() > self._deadline:
             raise ReasoningTimeoutError(
-                f"Forward chaining exceeded {self._timeout_seconds}s timeout. "
+                f"Reasoning exceeded {self._timeout_seconds}s timeout. "
                 "Use max_steps= to cap derivations or timeout_seconds=None to disable."
             )
 
@@ -557,6 +584,8 @@ class Engine:
             new_results: list[Binding] = []
 
             for b in results:
+                # A join can hold millions of bindings, so one check for each pattern is too few.
+                self._check_timeout()
                 resolved = apply_binding_to_triple(pattern, b)
 
                 # Negative surface (NAF)
@@ -1106,16 +1135,22 @@ class Engine:
 
     # -- backward chaining ---------------------------------------------------
 
+    @_limited
     def backward_chain(self, query: Triple) -> list[Binding]:
-        """Goal-directed reasoning: find all bindings that satisfy *query*."""
+        """Goal-directed reasoning: find all bindings that satisfy *query*.
+
+        Returns one binding dict per solution, keyed by the query variable's
+        ``id`` (``execute()`` re-keys these by variable name for its callers).
+        """
         raw = self._solve([query], {})
 
         # Resolve Variable chains in results
         resolved = [self._resolve_binding_chains(b) for b in raw]
 
         # Deduplicate: keep only the query variables
-        query_var_ids = {t.id for t in (query.subject, query.predicate, query.object)
-                        if isinstance(t, Variable)}
+        query_var_ids: set[int] = set()
+        for t in (query.subject, query.predicate, query.object):
+            self._collect_var_ids(t, query_var_ids)
         seen: set[tuple] = set()
         unique: list[Binding] = []
         for b in resolved:
@@ -1304,6 +1339,7 @@ class Engine:
         sibling-goal variables it cannot see.  A goal whose predicate matches no
         rule head is a pure store lookup; a rule-defined predicate is tabled.
         """
+        self._check_timeout()
         resolved = apply_binding_to_triple(goal, binding)
 
         if isinstance(resolved.predicate, NamedNode):
@@ -1726,6 +1762,7 @@ class Engine:
     def has_query_rules(self) -> bool:
         return any(getattr(r, "is_query", False) for r in self._rules)
 
+    @_limited
     def collect_answers(self) -> list[Triple]:
         """Re-evaluate every --query rule against the final store and collect
         all ground head instantiations as the answer set.

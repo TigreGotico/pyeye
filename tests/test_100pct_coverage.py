@@ -1742,8 +1742,9 @@ class TestBuiltinsMassiveMissing:
     def test_log_isBuiltin(self):
         # line 1983
         from pyeye.builtins import log_isBuiltin
-        result = log_isBuiltin([L("http://www.w3.org/2000/10/swap/math#sum")], None)
-        assert result.value in ("true", "false")
+        from pyeye.engine import Engine
+        result = log_isBuiltin([L("http://www.w3.org/2000/10/swap/math#sum")], Engine())
+        assert result.value == "true"
 
     def test_log_isomorphic(self):
         # line 1988

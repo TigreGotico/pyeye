@@ -24,6 +24,13 @@ It implements the Euler Abstract Machine with forward chaining, backward chainin
 ## Install
 
 ```bash
+pip install pyeye-reasoner
+```
+
+The distribution name is `pyeye-reasoner`; the import package is `pyeye`.
+From source:
+
+```bash
 git clone https://github.com/TigreGotico/pyeye
 cd pyeye
 pip install -e .
@@ -59,7 +66,7 @@ print(result.triples)
 # :alice :grandparent :carol .
 
 print(result.stats)
-# {'steps': 4, 'derived': 3, 'time_ms': 1.4, 'not_entail_failed': False}
+# {'steps': 3, 'derived': 3, 'time_ms': 1.4, 'not_entail_failed': False}
 ```
 
 ### Command line
@@ -144,7 +151,7 @@ result = execute(
     ),
 )
 print(result.query_answers)
-# [{1: NamedNode('http://ex.org/alice')}]  # keyed by Variable.id
+# [{'X': NamedNode('http://ex.org/alice')}]  # keyed by variable name
 
 # Proof trace
 result = execute(data_strings=["..."], rule_strings=["..."], explain=True, explain_format="html")
@@ -193,15 +200,15 @@ Builtins use canonical W3C SWAP namespace URIs. The `e:` prefix is reserved for 
 
 | Namespace | Prefix | Count | Examples |
 |---|---|---|---|
-| `http://www.w3.org/2000/10/swap/math#` | `math:` | 44 | `greaterThan`, `sum`, `product`, `sin`, `floor` |
-| `http://www.w3.org/2000/10/swap/log#` | `log:` | 44 | `skolem`, `content`, `onNegativeSurface`, `implies` |
-| `http://www.w3.org/2000/10/swap/string#` | `string:` | 30 | `contains`, `concat`, `replace`, `matches` |
-| `http://www.w3.org/2000/10/swap/list#` | `list:` | 27 | `in`, `length`, `append`, `sort`, `unique` |
+| `http://www.w3.org/2000/10/swap/math#` | `math:` | 46 | `greaterThan`, `sum`, `product`, `sin`, `floor` |
+| `http://www.w3.org/2000/10/swap/log#` | `log:` | 59 | `skolem`, `content`, `onNegativeSurface`, `implies` |
+| `http://www.w3.org/2000/10/swap/string#` | `string:` | 32 | `contains`, `concat`, `replace`, `matches` |
+| `http://www.w3.org/2000/10/swap/list#` | `list:` | 28 | `in`, `length`, `append`, `sort`, `unique` |
 | `http://www.w3.org/2000/10/swap/time#` | `time:` | 13 | `now`, `year`, `month`, `hour`, `timeZone` |
-| `http://www.w3.org/2000/10/swap/crypto#` | `crypto:` | 5 | `md5`, `sha`, `sha256`, `sha512` |
+| `http://www.w3.org/2000/10/swap/crypto#` | `crypto:` | 4 | `md5`, `sha`, `sha256`, `sha512` |
 | `http://www.w3.org/2000/10/swap/graph#` | `graph:` | 9 | `member`, `difference`, `union` |
 | `http://www.w3.org/2000/10/swap/reason#` | `reason:` | 9 | `because`, `binding`, `rule`, `source` |
-| `http://eulersharp.sourceforge.net/2003/03swap/log-rules#` | `e:` | ~45 | `calculate`, `findall`, `closure`, `exec`, `sigmoid` |
+| `http://eulersharp.sourceforge.net/2003/03swap/log-rules#` | `e:` | 71 | `calculate`, `findall`, `closure`, `exec`, `sigmoid` |
 
 See [docs/builtins.md](docs/builtins.md) for the full list with descriptions and examples.
 
@@ -237,7 +244,7 @@ See [docs/n3-syntax.md](docs/n3-syntax.md) for the full syntax guide.
 
 | Document | Content |
 |---|---|
-| [Getting Started](docs/getting-started.md) | Concepts, installation, step-by-step tutorial |
+| [Documentation Index](docs/index.md) | Concepts, installation, step-by-step tutorial |
 | [N3 Syntax](docs/n3-syntax.md) | Triples, rules, builtins, paths, surfaces, TriG, RDF-star |
 | [Builtins](docs/builtins.md) | All 280+ built-in functions grouped by namespace |
 | [API Reference](docs/api.md) | `execute()`, `Engine`, term types, store, parser, proofs |
@@ -270,17 +277,24 @@ Implementation lineage: **eye.pl** (Prolog) → **eyeling** (JavaScript) → **p
 
 ## Conformance
 
-pyeye is validated against the upstream EYE `reasoning/` scenario corpus
-(`run_corpus.py [--only SUBSTR]`, `tests/test_eye_corpus.py`). Outputs are
-compared semantically: both sides are parsed with pyeye's own N3 parser and
-matched as canonical fact sets under a blank-node/skolem/variable mapping, so
-label and serialization choices don't affect the verdict. It currently passes
-**94 of 126** plain-answer EYE reasoning scenarios, including the four W3C
-EARL meta-suite reports and eight full `r:Proof` proof-trace scenarios; every
-non-passing scenario is listed in the suite's XFAIL registry with its
-root-cause cluster (Prolog-interop builtins, dateTime interval reasoning,
-output-structure mismatches, deep-recursion timeouts). The unit suite
-(`tests/`, excluding the slow corpus) is green.
+`tests/eye_scenarios/` holds a copy of the EYE `reasoning/` scenarios. Two tools
+run them:
+
+- `pytest tests/test_eye_corpus.py`
+- `python run_corpus.py [--only SUBSTR] [--results FILE.json]`
+
+A scenario passes when each fact in EYE's reference answer is also in the pyeye
+output. The two sides are parsed and compared as facts, under a mapping of blank
+nodes, skolem IRIs and variables. Extra facts in the pyeye output do not fail a
+scenario, except when the reference answer is empty. When one side does not
+parse, the check compares text lines.
+
+The runner counts plain-answer scenarios and proof-trace scenarios separately.
+Some scenarios of both kinds fail or reach the time limit. `run_corpus.py` prints
+the status of each one. In the test suite, a plain-answer scenario that gives a
+wrong answer must be in the `XFAIL` table of `tests/test_eye_corpus.py`. A
+timeout that the engine reports or a proof mismatch is an expected failure. A
+worker that does not stop is always a failure.
 
 pyeye is an AI-assisted port: the code is written by [Claude](https://claude.ai)
 (Anthropic) under human direction, against the EYE and eyeling source.
@@ -289,4 +303,11 @@ pyeye is an AI-assisted port: the code is written by [Claude](https://claude.ai)
 
 ## License
 
-MIT — see `LICENSE`.
+MIT, see [LICENSE](LICENSE).
+
+pyeye contains code and tests ported from two MIT-licensed projects:
+
+- [EYE](https://github.com/eyereasoner/eye): see [LICENSE-EYE](LICENSE-EYE).
+  `tests/eye_scenarios/` is a copy of its `reasoning/` directory.
+- [eyeling](https://github.com/eyereasoner/eyeling): see
+  [LICENSE-EYELING](LICENSE-EYELING).

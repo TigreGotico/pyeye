@@ -210,8 +210,7 @@ class TestExecuteWithOwlEntailment:
                 '<http://ex.org/b> <http://ex.org/knows> <http://ex.org/c> .',
             ],
             rule_strings=[
-                '@prefix : <http://ex.org/> .',
-                ':a :p :b .',
+                '@prefix : <http://ex.org/> . :a :p :b .',
             ],
             entail_owl=True,
             pass_mode=True,

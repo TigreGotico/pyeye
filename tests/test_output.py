@@ -268,3 +268,14 @@ class TestRoundTrip:
         text, doc = self._roundtrip(triples)
         parsed_outer = doc.triples[0].subject
         assert len(parsed_outer.triples) == 2
+
+
+def test_derived_cyclic_list_is_written_as_plain_triples():
+    from pyeye import execute
+    r = execute(
+        rule_strings=[
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "@prefix : <http://ex.org/> .\n"
+            "_:a :link _:a .\n"
+            "{ ?X :link ?Y } => { ?X rdf:first ?Y ; rdf:rest rdf:nil . :s :has ?X } ."])
+    assert r.triples.count("rdf-syntax-ns#first") + r.triples.count("rdf:first") >= 1

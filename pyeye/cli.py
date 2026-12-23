@@ -2,12 +2,40 @@
 
 from __future__ import annotations
 
-import sys
 import argparse
+import re
+import sys
 
 from pyeye.entry import execute
-from pyeye.parser import ParseError
-from pyeye.term import Triple
+from pyeye.parser import ParseError, parse_n3
+from pyeye.term import NamedNode, Term, Triple, Variable
+
+_LITERAL_START = re.compile(r"""["']|[+-]?\.?\d|(?:true|false)$""")
+
+
+def _goal_term(text: str) -> Term:
+    """Parse one position of an ``S,P,O`` goal.
+
+    ``?Name`` is a variable. A quoted string, a number, ``true`` and ``false``
+    are N3 literals. Other text is an IRI, with or without ``<>``.
+    """
+    if text.startswith("?"):
+        return Variable(text[1:])
+    if _LITERAL_START.match(text):
+        triples = parse_n3(f"<urn:s> <urn:p> {text} .", source="goal").triples
+        if len(triples) != 1:
+            raise ParseError(f"Invalid literal in goal: {text}")
+        return triples[0].object
+    if text.startswith("<") and text.endswith(">"):
+        return NamedNode(text[1:-1])
+    return NamedNode(text)
+
+
+def _parse_goal(flag: str, text: str) -> Triple:
+    parts = [part.strip() for part in text.split(",", 2)]
+    if len(parts) != 3 or not all(parts):
+        raise ParseError(f"{flag} expects 'S,P,O' (comma-separated)")
+    return Triple(*(_goal_term(part) for part in parts))
 
 
 def main() -> None:
@@ -60,6 +88,9 @@ def main() -> None:
     parser.add_argument("--cache-dir", dest="cache_dir", default=None,
                         metavar="DIR",
                         help="Cache directory for remote N3 files")
+    parser.add_argument("--allow-shell", dest="allow_shell", action="store_true",
+                        help="Permit rules to run allowlisted commands "
+                             "(e:exec, log:shell). Off by default")
 
     args = parser.parse_args()
 
@@ -77,17 +108,17 @@ def main() -> None:
         if name == "limited-answer":
             limit_answers = int(value)
 
-    # Parse not_entail triple (S,P,O comma-separated)
     not_entail_triple = None
-    if args.not_entail_triple:
-        from pyeye.term import NamedNode
-        parts = args.not_entail_triple.split(",", 2)
-        if len(parts) == 3:
-            not_entail_triple = Triple(
-                NamedNode(parts[0].strip()),
-                NamedNode(parts[1].strip()),
-                NamedNode(parts[2].strip()),
-            )
+    query_triple = None
+    try:
+        if args.not_entail_triple:
+            not_entail_triple = _parse_goal("--not-entail-triple",
+                                            args.not_entail_triple)
+        if args.query_goal:
+            query_triple = _parse_goal("--query-goal", args.query_goal)
+    except ParseError as exc:
+        print(f"pyeye: error: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     try:
         result = execute(
@@ -102,18 +133,53 @@ def main() -> None:
             pass_all=args.pass_all,
             entail=args.entail,
             entail_owl=args.entail_owl,
+            query=query_triple,
             forward=not args.no_forward,
             not_entail=not_entail_triple,
             cache_dir=args.cache_dir,
             explain_format=args.explain_format,
+            allow_shell=args.allow_shell,
         )
     except Exception as exc:
         # Catch parse errors, rdflib errors, and anything else
         print(f"pyeye: error: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    sys.stdout.write(result.triples)
+    if args.explain:
+        # Proof traces replace the normal triple output.
+        if isinstance(result.explains, str):  # "dot" / "html" formats
+            sys.stdout.write(result.explains)
+        else:  # "n3" — raw ProofTree list
+            from pyeye.proof import serialize_n3
+            sys.stdout.write(serialize_n3(result.explains))
+    elif query_triple is not None:
+        # Print one ground triple per backward-chaining answer.
+        from pyeye.output import N3Writer
+
+        def _subst(term, binding):
+            if isinstance(term, Variable):
+                return binding.get(term.name, term)
+            return term
+
+        answer_triples = [
+            Triple(_subst(query_triple.subject, b),
+                   _subst(query_triple.predicate, b),
+                   _subst(query_triple.object, b))
+            for b in result.query_answers
+        ]
+        sys.stdout.write(N3Writer(prefixes or None).write_triples(answer_triples))
+    else:
+        sys.stdout.write(result.triples)
     sys.stdout.flush()
+
+    if not args.quiet:
+        if args.not_entail and result.stats.get("derived", 0) > 0:
+            print(f"# not-entail check failed: "
+                  f"{result.stats['derived']} triple(s) derived",
+                  file=sys.stderr)
+        if not_entail_triple is not None and result.stats.get("not_entail_failed"):
+            print("# not-entail check failed: triple was derived",
+                  file=sys.stderr)
 
     if args.statistics and not args.quiet:
         stats = result.stats

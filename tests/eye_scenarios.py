@@ -21,9 +21,7 @@ import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
-EYE_REASONING = Path(
-    "/mnt/homelab/Workspace/external repos/eye/reasoning"
-)
+EYE_REASONING = Path(__file__).resolve().parent / "eye_scenarios"
 
 # URLs in the test scripts look like
 #   https://eyereasoner.github.io/eye/reasoning/<scenario>/<file>
@@ -44,6 +42,7 @@ _OUT_OF_SCOPE = {
     "nexus": "meta test-runner (delegates to other scenarios)",
     "sequents": "batch runner over input/ dir",
     "image": "uses swipl -x ype.pvm, not eye",
+    "shell-command": "runs curl against a live URL",
     "fuse": "expects inconsistency reported on stderr (2> .err), no N3 answer",
 }
 
@@ -89,9 +88,8 @@ class Scenario:
     @property
     def is_proof_answer(self) -> bool:
         """True when the reference --output is a full proof trace (reason:
-        vocabulary + skolem genids) rather than a plain answer graph.  pyeye
-        emits answer triples, not proof graphs, so these need the proof-graph
-        serializer to match byte-for-byte and are tracked separately."""
+        vocabulary + skolem genids) rather than a plain answer graph.  These
+        scenarios run with ``proof=True`` and are counted separately."""
         if self.answer is None or not self.answer.exists():
             return False
         try:

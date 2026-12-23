@@ -2,7 +2,9 @@ name: Release Alpha and Propose Stable
 
 on:
   workflow_dispatch:
-  pull_request:
+  # pull_request_target gives a merged fork pull request the token and secrets.
+  # The called workflow checks out only `branch`, never the pull request head.
+  pull_request_target:
     types: [closed]
     branches: [dev]
 
@@ -16,13 +18,12 @@ jobs:
     uses: OpenVoiceOS/gh-automations/.github/workflows/publish-alpha.yml@dev
     secrets:
       PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
-      MATRIX_TOKEN: ${{ secrets.MATRIX_TOKEN }}
     with:
       branch: 'dev'
       version_file: 'pyeye/version.py'
       update_changelog: true
       publish_prerelease: true
-      propose_release: true
+      propose_release: false
       changelog_max_issues: 50
       publish_pypi: true
-      notify_matrix: true
+      notify_matrix: false

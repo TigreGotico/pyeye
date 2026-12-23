@@ -20,7 +20,8 @@ from pyeye.term import (
     SetTerm,
 )
 from pyeye.parser import Rule, parse_n3, parse_rules, ParseError
-from pyeye.builtins import BUILTIN_REGISTRY
+from pyeye.builtins import BUILTIN_REGISTRY, ShellDisabledError
+from pyeye.net import FetchError
 
 __all__ = [
     "execute",
@@ -45,4 +46,6 @@ __all__ = [
     "parse_rules",
     "ParseError",
     "BUILTIN_REGISTRY",
+    "ShellDisabledError",
+    "FetchError",
 ]

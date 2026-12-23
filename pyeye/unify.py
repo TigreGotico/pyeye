@@ -23,6 +23,8 @@ Public API
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 from pyeye.term import (
     NamedNode,
     Literal,
@@ -146,6 +148,10 @@ def unify_terms(
     return None
 
 
+#: Raises when the engine that runs the match is out of time.
+search_check: ContextVar = ContextVar("search_check", default=lambda: None)
+
+
 def _unify_formulas(
     pattern: Formula,
     candidate: Formula,
@@ -160,10 +166,12 @@ def _unify_formulas(
     pats = list(dict.fromkeys(pattern.triples))
     cands = list(dict.fromkeys(candidate.triples))
     found: list[Binding] = []
+    check = search_check.get()
 
     def go(i: int, b: Binding, covered: frozenset) -> None:
         if found:
             return
+        check()
         if i == len(pats):
             if len(covered) == len(cands):
                 found.append(b)

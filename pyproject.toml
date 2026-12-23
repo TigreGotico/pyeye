@@ -1,5 +1,5 @@
 [project]
-name = "pyeye"
+name = "pyeye-reasoner"
 dynamic = ["version"]
 description = "Pure-Python forward-chaining N3 reasoner (Euler Abstract Machine)"
 readme = "README.md"
@@ -16,8 +16,14 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+
+[project.urls]
+Homepage = "https://github.com/TigreGotico/pyeye"
+Source = "https://github.com/TigreGotico/pyeye"
+Issues = "https://github.com/TigreGotico/pyeye/issues"
 
 [project.optional-dependencies]
 test = [
@@ -26,6 +32,9 @@ test = [
 
 [project.scripts]
 pyeye = "pyeye.cli:main"
+
+[tool.setuptools]
+license-files = ["LICENSE", "LICENSE-EYE", "LICENSE-EYELING"]
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -31,6 +31,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from pyeye.builtins import ShellDisabledError
+from pyeye.engine import ReasoningTimeoutError
 from pyeye.term import (
     NamedNode, Literal, Variable, Existential, Formula, Triple, Term,
     ListTerm, TripleTerm, FormulaTerm, Binding,
@@ -305,9 +307,10 @@ class ProofBuilder:
     # -- query components -----------------------------------------------------
 
     def build(self, query_rules: list[tuple[Rule, str]]) -> "Proof":
-        # The engine's run() deadline may already be near; proof reconstruction
-        # is bounded by its own step budget (and the caller's wall clock).
-        self.engine._deadline = None
+        with self.engine._time_limit():
+            return self._build(query_rules)
+
+    def _build(self, query_rules: list[tuple[Rule, str]]) -> "Proof":
         self._ensure_replay()
         components: list[Inference] = []
         for rule, source in query_rules:
@@ -331,6 +334,7 @@ class ProofBuilder:
     # -- SLD search (EYE clause order: facts, then rules, in load order) ------
 
     def _budget_ok(self) -> bool:
+        self.engine._check_timeout()
         self._steps -= 1
         return self._steps > 0
 
@@ -365,6 +369,8 @@ class ProofBuilder:
             try:
                 solutions = self.engine._match_patterns_sequential(
                     [atom], dict(b))
+            except (ShellDisabledError, ReasoningTimeoutError):
+                raise
             except Exception:
                 return
             for nb in solutions:
@@ -410,6 +416,8 @@ class ProofBuilder:
                 try:
                     solutions = self.engine._match_patterns_sequential(
                         [atom], dict(b))
+                except (ShellDisabledError, ReasoningTimeoutError):
+                    raise
                 except Exception:
                     return
                 for nb in solutions:
