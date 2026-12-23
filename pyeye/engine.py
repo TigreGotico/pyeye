@@ -277,6 +277,7 @@ class Engine:
         processed: set[Triple] = {new_triple}
 
         while queue:
+            self._check_timeout()
             current = queue.pop(0)
             for rule in self._rules:
                 if rule.is_backward:

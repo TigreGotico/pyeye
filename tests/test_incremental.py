@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import itertools
 from types import SimpleNamespace
 
 import pytest
 
-from pyeye.engine import Engine
-from pyeye.parser import Rule
+from pyeye.engine import Engine, ReasoningTimeoutError
+from pyeye.parser import Rule, parse_n3
+from pyeye.store import TripleStore
 from pyeye.term import NamedNode, Variable, Triple, Formula
 
 
@@ -199,3 +201,23 @@ def test_the_engine_works_after_the_time_limit_of_a_run_has_passed(monkeypatch):
     assert len(engine.backward_chain(T(NN("http://x/a"), NN("http://x/p"), V("O")))) == 1
     clock.now = 300.0
     assert engine.collect_answers() == []
+
+
+def test_the_time_limit_stops_a_rule_that_always_makes_a_new_fact(monkeypatch):
+    # The counter ends the test when the engine does not check the clock.
+    ticks = itertools.count()
+    monkeypatch.setattr("pyeye.engine._time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    engine = Engine(timeout_seconds=50)
+    for rule in parse_n3("@prefix : <http://x/> .\n{ ?x :p ?y } => { ?y :p [] } .").rules:
+        engine.add_rule(rule)
+    engine.run()
+    added = itertools.count()
+    store_add = TripleStore.add
+
+    def add(store, triple):
+        assert next(added) < 1000, "the time limit did not stop the engine"
+        return store_add(store, triple)
+
+    monkeypatch.setattr(TripleStore, "add", add)
+    with pytest.raises(ReasoningTimeoutError):
+        engine.add_triple(A_B)
