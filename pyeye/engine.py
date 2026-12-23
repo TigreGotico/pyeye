@@ -68,9 +68,9 @@ def _is_nonground_tripleterm(term: Term) -> bool:
 def _limited(method):
     """Give each call of an engine method its own time limit."""
     @wraps(method)
-    def call(self, *args):
+    def call(self, *args, **kwargs):
         with self._time_limit():
-            return method(self, *args)
+            return method(self, *args, **kwargs)
     return call
 
 
@@ -368,15 +368,19 @@ class Engine:
 
     @contextmanager
     def _time_limit(self):
-        """Give the block ``timeout_seconds``, also inside the matcher."""
-        self._deadline = (None if self._timeout_seconds is None
-                          else _time.monotonic() + self._timeout_seconds)
+        """Give the block ``timeout_seconds``, also inside the matcher.
+
+        A nested block keeps the deadline of the outer one.
+        """
+        outer = self._deadline
+        if outer is None and self._timeout_seconds is not None:
+            self._deadline = _time.monotonic() + self._timeout_seconds
         token = search_check.set(self._check_timeout)
         try:
             yield
         finally:
             search_check.reset(token)
-            self._deadline = None
+            self._deadline = outer
 
     def _check_timeout(self) -> None:
         """Raise ReasoningTimeoutError if deadline exceeded."""

@@ -299,3 +299,25 @@ def test_a_match_outside_an_engine_call_has_no_time_limit(monkeypatch):
     engine.run()
     clock.now = 100.0
     assert unify(Triple(p, p, Formula(triples=(Triple(Variable("X"), p, p),))), Triple(p, p, graph))
+
+
+def test_engine_calls_take_keyword_arguments():
+    p = NamedNode("http://x/p")
+    engine = Engine()
+    engine.add_triple(Triple(p, p, p))
+    assert [list(b.values()) for b in engine.backward_chain(query=Triple(p, p, Variable("O")))] == [[p]]
+
+
+def test_a_nested_engine_call_keeps_the_outer_deadline(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr("pyeye.engine._time", SimpleNamespace(monotonic=lambda: clock.now))
+    p = NamedNode("http://x/p")
+    engine = Engine(timeout_seconds=10)
+    with engine._time_limit():
+        clock.now = 6.0
+        engine.backward_chain(Triple(p, p, p))
+        engine.add_triple(Triple(p, p, p))
+        clock.now = 11.0
+        with pytest.raises(ReasoningTimeoutError):
+            engine._check_timeout()
+    engine._check_timeout()
